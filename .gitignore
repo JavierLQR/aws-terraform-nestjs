@@ -13,3 +13,6 @@ node_modules/
 dist/
 .lambda/
 function.zip
+
+# Cobertura de tests
+coverage/
