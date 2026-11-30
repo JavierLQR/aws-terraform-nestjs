@@ -1,0 +1,12 @@
+services:
+  localstack:
+    image: localstack/localstack:2026.07.0
+    ports:
+      - "127.0.0.1:4566:4566" # solo accesible desde tu máquina, no desde la red
+    environment:
+      # El token sale de tu .env, nunca se escribe aquí.
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:?define LOCALSTACK_AUTH_TOKEN en .env}
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      retries: 20

@@ -1,0 +1,15 @@
+# Terraform: el state guarda todo lo que Terraform creó (y a veces secretos),
+# así que nunca va al repo. El .terraform.lock.hcl SÍ se sube.
+.terraform/
+*.tfstate
+*.tfstate.*
+tfplan
+
+# Secretos y entorno
+.env
+
+# Node y artefactos de build
+node_modules/
+dist/
+.lambda/
+function.zip
