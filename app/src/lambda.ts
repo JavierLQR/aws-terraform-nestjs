@@ -1,0 +1,59 @@
+// Las dos entradas para AWS Lambda. Lambda no levanta un servidor: llama a una de estas
+// funciones por cada petición (api) o por cada lote de mensajes (worker).
+import type { RequestListener } from 'node:http';
+import serverlessExpress from '@codegenie/serverless-express';
+import type {
+  APIGatewayProxyEvent,
+  APIGatewayProxyResult,
+  Context,
+  Handler,
+  SQSBatchResponse,
+  SQSEvent,
+} from 'aws-lambda';
+
+import { createApp } from './app';
+import { processImport } from './imports/import.processor';
+
+// ── Lambda de la API ───────────────────────────────────────────
+type ApiHandler = Handler<APIGatewayProxyEvent, APIGatewayProxyResult>;
+
+// Nest arranca una sola vez y se reutiliza mientras el contenedor de la Lambda siga vivo.
+let server: ApiHandler | undefined;
+
+export const api = async (
+  event: APIGatewayProxyEvent,
+  context: Context,
+): Promise<APIGatewayProxyResult> => {
+  if (!server) {
+    const app = await createApp();
+    await app.init();
+    // El adaptador traduce el evento de API Gateway a una petición HTTP normal para Nest.
+    server = serverlessExpress<APIGatewayProxyEvent, APIGatewayProxyResult>({
+      app: app.getHttpAdapter().getInstance() as RequestListener,
+    });
+  }
+  return server(
+    event,
+    context,
+    () => undefined,
+  ) as Promise<APIGatewayProxyResult>;
+};
+
+// ── Lambda del worker ──────────────────────────────────────────
+// AWS ya hizo el receive y entrega el lote. Aquí solo se dice qué mensajes fallaron:
+// esos vuelven a la cola para reintentarse y el resto los borra AWS.
+export const worker = async (event: SQSEvent): Promise<SQSBatchResponse> => {
+  const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
+
+  for (const record of event.Records) {
+    try {
+      const { importId } = JSON.parse(record.body) as { importId: string };
+      await processImport(importId);
+    } catch (error) {
+      console.error(`Falló el mensaje ${record.messageId}`, error);
+      batchItemFailures.push({ itemIdentifier: record.messageId });
+    }
+  }
+
+  return { batchItemFailures };
+};

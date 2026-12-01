@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    # Sirve para crear archivos zip; lo usa lambda.tf para empaquetar el código.
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.0"
+    }
   }
 }
 
@@ -26,8 +31,11 @@ provider "aws" {
   skip_requesting_account_id  = true
 
   endpoints {
-    dynamodb = local.localstack
-    s3       = local.localstack
-    sqs      = local.localstack
+    apigateway = local.localstack
+    dynamodb   = local.localstack
+    iam        = local.localstack
+    lambda     = local.localstack
+    s3         = local.localstack
+    sqs        = local.localstack
   }
 }

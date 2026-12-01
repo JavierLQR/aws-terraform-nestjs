@@ -3,7 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 
 import { AppModule } from './app.module';
 
-/** Crea la app Nest. Lo usan el arranque local y los tests. */
+/** Crea la app Nest. Lo usan el arranque local, la Lambda de la API y los tests. */
 export async function createApp() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 

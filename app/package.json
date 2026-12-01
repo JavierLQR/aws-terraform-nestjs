@@ -17,13 +17,15 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:int": "node --env-file=.env.development node_modules/jest/bin/jest.js --config test/jest-int.json"
+    "test:int": "node --env-file=.env.development node_modules/jest/bin/jest.js --config test/jest-int.json",
+    "build:lambda": "bash scripts/build-lambda.sh"
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1181.0",
     "@aws-sdk/client-s3": "^3.1181.0",
     "@aws-sdk/client-sqs": "^3.1181.0",
     "@aws-sdk/lib-dynamodb": "^3.1181.0",
+    "@codegenie/serverless-express": "^5.0.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/core": "^11.0.1",
     "@nestjs/platform-express": "^11.0.1",
@@ -36,6 +38,7 @@
     "@nestjs/cli": "^11.0.0",
     "@nestjs/schematics": "^11.0.0",
     "@nestjs/testing": "^11.0.1",
+    "@types/aws-lambda": "^8.10.164",
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^22.10.7",

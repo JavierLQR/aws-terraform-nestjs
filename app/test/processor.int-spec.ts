@@ -1,53 +1,23 @@
 // Tests de integración: necesitan LocalStack arriba y "terraform apply" hecho.
-import { randomUUID } from 'node:crypto';
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { GetCommand } from '@aws-sdk/lib-dynamodb';
 
-import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../src/aws';
+import { BUCKET, PRODUCTS_TABLE, db, s3 } from '../src/aws';
 import { processImport } from '../src/imports/import.processor';
-import { removeImport, removeProduct } from './cleanup';
-
-const createdImports: string[] = [];
-const createdSkus: string[] = [];
-
-/** Deja un import listo para procesar: el archivo en S3 y su registro en PENDING. */
-async function givenImport(csv: string): Promise<string> {
-  const id = randomUUID();
-  createdImports.push(id);
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: BUCKET,
-      Key: `uploads/${id}.csv`,
-      Body: csv,
-    }),
-  );
-  await db.send(
-    new PutCommand({
-      TableName: IMPORTS_TABLE,
-      Item: { id, status: 'PENDING' },
-    }),
-  );
-  return id;
-}
-
-async function getImport(id: string) {
-  const { Item } = await db.send(
-    new GetCommand({ TableName: IMPORTS_TABLE, Key: { id } }),
-  );
-  return Item;
-}
+import {
+  cleanup,
+  getImport,
+  givenImport,
+  givenImportRecord,
+  newImportId,
+  uniqueSku,
+} from './helpers';
 
 describe('processImport (contra LocalStack)', () => {
-  afterAll(async () => {
-    await Promise.all([
-      ...createdImports.map(removeImport),
-      ...createdSkus.map(removeProduct),
-    ]);
-  });
+  afterAll(cleanup);
 
   it('guarda los productos válidos, escribe el reporte de rechazados y marca el import como DONE', async () => {
-    const sku = `TEST-${randomUUID()}`; // único, para no chocar con otras ejecuciones
-    createdSkus.push(sku);
+    const sku = uniqueSku();
     const id = await givenImport(
       `sku,nombre,precio\n${sku},Teclado,89.90\nA-002,Mouse,abc\n,Monitor,499\n`,
     );
@@ -96,8 +66,7 @@ describe('processImport (contra LocalStack)', () => {
   });
 
   it('lanza error si el import no existe, y no crea un registro fantasma', async () => {
-    const id = randomUUID();
-    createdImports.push(id);
+    const id = newImportId();
 
     await expect(processImport(id)).rejects.toThrow();
 
@@ -105,14 +74,7 @@ describe('processImport (contra LocalStack)', () => {
   });
 
   it('si falla a mitad (falta el archivo), lanza error y el import queda en PROCESSING', async () => {
-    const id = randomUUID();
-    createdImports.push(id);
-    await db.send(
-      new PutCommand({
-        TableName: IMPORTS_TABLE,
-        Item: { id, status: 'PENDING' },
-      }),
-    );
+    const id = await givenImportRecord();
 
     await expect(processImport(id)).rejects.toThrow();
 
