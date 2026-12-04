@@ -1,0 +1,67 @@
+name: ci
+
+on:
+  pull_request: # al abrir o actualizar un PR: solo verificar
+  push:
+    branches: [main] # al llegar a main: verificar y desplegar
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    env:
+      # El token de LocalStack sale de los secretos, nunca del código.
+      LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # La misma versión que usas en tu máquina: un state escrito por una
+      # versión más nueva ya no lo puede leer la tuya.
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.14.8
+          terraform_wrapper: false
+
+      # ── Verificar: en cada PR y en cada push a main ──────────────
+      - name: App - instalar, lint y tests unitarios
+        working-directory: app
+        run: |
+          npm ci
+          npm run lint:check
+          npm test
+
+      - name: App - empaquetar para Lambda
+        run: bash app/scripts/build-lambda.sh
+
+      - name: LocalStack - arrancar
+        run: docker compose up -d --wait
+
+      - name: Terraform - bucket del state
+        run: bash scripts/state-bucket.sh
+
+      - name: Terraform - revisar y planear
+        working-directory: infra
+        run: |
+          terraform init -input=false
+          terraform fmt -check
+          terraform validate
+          terraform plan -input=false -out=tfplan
+
+      # ── Desplegar: solo en push a main ───────────────────────────
+      - name: Terraform - aplicar
+        if: github.event_name == 'push'
+        working-directory: infra
+        run: terraform apply -input=false tfplan
+
+      - name: App - tests de integración
+        if: github.event_name == 'push'
+        working-directory: app
+        run: npm run test:int
+
+      - name: Prueba de humo
+        if: github.event_name == 'push'
+        run: bash scripts/smoke.sh

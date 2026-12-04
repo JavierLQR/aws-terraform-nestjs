@@ -1,11 +1,13 @@
+name: aws-terraform-nestjs # nombre fijo: así el pipeline reutiliza tu LocalStack en vez de crear otro
+
 services:
   localstack:
     image: localstack/localstack:2026.11.1
     ports:
       - "127.0.0.1:4566:4566" # solo accesible desde tu máquina, no desde la red
     environment:
-      # El token sale de tu .env, nunca se escribe aquí.
-      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:?define LOCALSTACK_AUTH_TOKEN en .env}
+      # El token nunca se escribe aquí: en local sale de .env y en GitHub, de los secretos del repo.
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:?falta LOCALSTACK_AUTH_TOKEN - en local va en .env y en GitHub en los secretos del repo}
     volumes:
       # LocalStack lanza cada Lambda en su propio contenedor, y para eso necesita hablar con Docker.
       - /var/run/docker.sock:/var/run/docker.sock
