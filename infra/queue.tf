@@ -1,10 +1,10 @@
 # Cola de mensajes fallidos: aquí acaba un mensaje tras 3 intentos.
 resource "aws_sqs_queue" "imports_dlq" {
-  name = "imports-dlq"
+  name = "imports-dlq-${local.environment}"
 }
 
 resource "aws_sqs_queue" "imports" {
-  name = "imports"
+  name = "imports-${local.environment}"
 
   # Tiempo que un mensaje queda invisible mientras se procesa.
   # Recomendación de AWS: al menos 6 veces el timeout de la Lambda (30 s).

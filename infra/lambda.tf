@@ -12,7 +12,7 @@ locals {
 }
 
 resource "aws_lambda_function" "api" {
-  function_name = "imports-api"
+  function_name = "imports-api-${local.environment}"
   role          = aws_iam_role.api.arn
   runtime       = "nodejs24.x"
   handler       = "dist/lambda.api" # archivo dist/lambda.js, función api
@@ -29,7 +29,7 @@ resource "aws_lambda_function" "api" {
 }
 
 resource "aws_lambda_function" "worker" {
-  function_name = "imports-worker"
+  function_name = "imports-worker-${local.environment}"
   role          = aws_iam_role.worker.arn
   runtime       = "nodejs24.x"
   handler       = "dist/lambda.worker" # mismo zip, otra función

@@ -1,5 +1,5 @@
 resource "aws_api_gateway_rest_api" "api" {
-  name = "imports"
+  name = "imports-${local.environment}"
 }
 
 # Una sola ruta comodín: todo pasa a la Lambda y Nest enruta por dentro.
@@ -42,10 +42,10 @@ resource "aws_api_gateway_deployment" "api" {
   }
 }
 
-resource "aws_api_gateway_stage" "dev" {
+resource "aws_api_gateway_stage" "api" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
   deployment_id = aws_api_gateway_deployment.api.id
-  stage_name    = "dev"
+  stage_name    = local.environment
 }
 
 # Permiso para que API Gateway pueda invocar la Lambda.
