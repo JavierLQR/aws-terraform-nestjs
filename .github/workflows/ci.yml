@@ -1,16 +1,16 @@
 name: ci
 
 on:
-  pull_request: # al abrir o actualizar un PR: solo verificar
+  pull_request: # al abrir o actualizar un PR: solo el CI
   push:
-    branches: [main] # al llegar a main: verificar y desplegar
+    branches: [main] # al llegar a main: el CI y, si pasa, el CD
 
 jobs:
+  # ── CI: verificar. En cada PR y en cada push a main ─────────────
   ci:
     runs-on: ubuntu-latest
-    env:
-      # El token de LocalStack sale de los secretos, nunca del código.
-      LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+    permissions:
+      contents: read # solo necesita leer el código
 
     steps:
       - uses: actions/checkout@v7
@@ -26,7 +26,6 @@ jobs:
           terraform_version: 1.14.8
           terraform_wrapper: false
 
-      # ── Verificar: en cada PR y en cada push a main ──────────────
       - name: App - instalar, lint y tests unitarios
         working-directory: app
         run: |
@@ -37,35 +36,77 @@ jobs:
       - name: App - empaquetar para Lambda
         run: bash app/scripts/build-lambda.sh
 
+      # Revisar que el Terraform está bien escrito no necesita el state.
+      - name: Terraform - formato y validación
+        working-directory: infra
+        run: |
+          terraform init -backend=false -input=false
+          terraform fmt -check
+          terraform validate
+
+      # El CD desplegará este mismo zip: lo que se probó es lo que se despliega.
+      # v4 y no la última: el almacén de artefactos de act solo entiende la v4.
+      - name: Guardar el zip para el CD
+        uses: actions/upload-artifact@v4
+        with:
+          name: function-zip
+          path: app/function.zip
+          retention-days: 7
+
+  # ── CD: desplegar. Solo en push a main, y solo si el CI pasó ────
+  cd:
+    needs: ci
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Nunca dos despliegues a la vez: si llega otro, espera a que acabe este.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+    env:
+      # El token de LocalStack sale de los secretos. Solo lo ve el CD.
+      LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.14.8
+          terraform_wrapper: false
+
+      - name: Recuperar el zip del CI
+        uses: actions/download-artifact@v4
+        with:
+          name: function-zip
+          path: app
+
       - name: LocalStack - arrancar
         run: docker compose up -d --wait
 
       - name: Terraform - bucket del state
         run: bash scripts/state-bucket.sh
 
-      - name: Terraform - revisar y planear
+      - name: App - subir artefacto
+        run: bash scripts/upload-artifact.sh ${{ github.sha }}
+
+      - name: Terraform - planear y aplicar
         working-directory: infra
         run: |
           terraform init -input=false
-          terraform fmt -check
-          terraform validate
           terraform plan -input=false -var app_version=${{ github.sha }} -out=tfplan
-
-      # ── Desplegar: solo en push a main ───────────────────────────
-      - name: App - subir artefacto
-        if: github.event_name == 'push'
-        run: bash scripts/upload-artifact.sh ${{ github.sha }}
-
-      - name: Terraform - aplicar
-        if: github.event_name == 'push'
-        working-directory: infra
-        run: terraform apply -input=false tfplan
+          terraform apply -input=false tfplan
 
       - name: App - tests de integración
-        if: github.event_name == 'push'
         working-directory: app
-        run: npm run test:int
+        run: |
+          npm ci
+          npm run test:int
 
       - name: Prueba de humo
-        if: github.event_name == 'push'
         run: bash scripts/smoke.sh
