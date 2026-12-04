@@ -151,8 +151,22 @@ jobs:
       - name: App - subir artefacto
         run: bash scripts/upload-artifact.sh ${{ github.sha }}
 
+      # Para el rollback automático: qué versión hay ahora en prod (nada, la primera vez).
+      - name: Recordar la versión actual de prod
+        id: previous
+        run: echo "version=$(bash scripts/current-version.sh prod)" >> "$GITHUB_OUTPUT"
+
       - name: Desplegar en prod
         run: bash scripts/deploy.sh prod ${{ github.sha }}
 
       - name: Prueba de humo en prod
+        id: smoke
         run: bash scripts/smoke.sh prod
+
+      # Si la versión nueva no pasa la prueba de humo, prod vuelve sola a la anterior.
+      # El job termina en rojo igualmente: el despliegue falló, aunque prod quede sano.
+      - name: Rollback automático
+        if: failure() && steps.smoke.outcome == 'failure' && steps.previous.outputs.version != ''
+        run: |
+          bash scripts/deploy.sh prod ${{ steps.previous.outputs.version }}
+          bash scripts/smoke.sh prod
