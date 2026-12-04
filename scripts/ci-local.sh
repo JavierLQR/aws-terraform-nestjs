@@ -6,7 +6,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+EVENT=${1:-push}
+
+# Un push despliega el zip con el nombre del commit actual. Con cambios sin commit,
+# ese nombre mentiría: diría un commit, pero llevaría otro código.
+if [ "$EVENT" = push ] && [ -n "$(git status --porcelain)" ]; then
+  echo "Hay cambios sin commit: haz commit antes de desplegar." >&2
+  echo "Para solo verificar: bash scripts/ci-local.sh pull_request" >&2
+  exit 1
+fi
+
 # -P ubuntu-latest=-self-hosted: los pasos corren directamente en tu máquina, no en un
 #   contenedor, así que usan tu Docker y llegan a LocalStack en localhost:4566.
 # --secret-file .env: de ahí sale secrets.LOCALSTACK_AUTH_TOKEN.
-act "${1:-push}" -P ubuntu-latest=-self-hosted --secret-file .env
+act "$EVENT" -P ubuntu-latest=-self-hosted --secret-file .env

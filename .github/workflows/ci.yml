@@ -49,9 +49,13 @@ jobs:
           terraform init -input=false
           terraform fmt -check
           terraform validate
-          terraform plan -input=false -out=tfplan
+          terraform plan -input=false -var app_version=${{ github.sha }} -out=tfplan
 
       # ── Desplegar: solo en push a main ───────────────────────────
+      - name: App - subir artefacto
+        if: github.event_name == 'push'
+        run: bash scripts/upload-artifact.sh ${{ github.sha }}
+
       - name: Terraform - aplicar
         if: github.event_name == 'push'
         working-directory: infra

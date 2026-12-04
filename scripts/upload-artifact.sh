@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Sube app/function.zip al bucket de artefactos, con el commit como nombre:
+# s3://csv-imports-artifacts/<commit>.zip. Crea el bucket si no existe.
+# Uso: bash scripts/upload-artifact.sh <commit>
+set -euo pipefail
+
+VERSION=${1:?indica el commit: bash scripts/upload-artifact.sh <commit>}
+BUCKET=csv-imports-artifacts
+
+cd "$(dirname "$0")/.."
+
+# Credenciales de mentira: solo se habla con LocalStack.
+aws_local() {
+  AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1 \
+    aws --endpoint-url http://localhost:4566 "$@"
+}
+
+aws_local s3api head-bucket --bucket "$BUCKET" >/dev/null 2>&1 ||
+  aws_local s3api create-bucket --bucket "$BUCKET" >/dev/null
+
+aws_local s3 cp app/function.zip "s3://$BUCKET/$VERSION.zip" --only-show-errors
+echo "Subido: s3://$BUCKET/$VERSION.zip"

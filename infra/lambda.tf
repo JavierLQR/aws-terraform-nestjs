@@ -1,11 +1,7 @@
-# Empaqueta app/.lambda (lo que genera "npm run build:lambda") en un zip.
-data "archive_file" "app" {
-  type        = "zip"
-  source_dir  = "${path.module}/../app/.lambda"
-  output_path = "${path.module}/../app/function.zip"
-}
-
 locals {
+  # Aquí deja el pipeline un zip por versión: <commit>.zip (scripts/upload-artifact.sh).
+  artifacts_bucket = "csv-imports-artifacts"
+
   # Lo que en tu máquina venía de .env.development, aquí lo pone Terraform.
   app_env = {
     BUCKET         = aws_s3_bucket.files.bucket
@@ -23,8 +19,9 @@ resource "aws_lambda_function" "api" {
   timeout       = 30
   memory_size   = 512
 
-  filename         = data.archive_file.app.output_path
-  source_code_hash = data.archive_file.app.output_base64sha256 # si cambia el código, Terraform redespliega
+  # El código sale del zip de esa versión en S3: cambiar app_version es desplegar otra.
+  s3_bucket = local.artifacts_bucket
+  s3_key    = "${var.app_version}.zip"
 
   environment {
     variables = local.app_env
@@ -39,8 +36,8 @@ resource "aws_lambda_function" "worker" {
   timeout       = 30
   memory_size   = 512
 
-  filename         = data.archive_file.app.output_path
-  source_code_hash = data.archive_file.app.output_base64sha256
+  s3_bucket = local.artifacts_bucket
+  s3_key    = "${var.app_version}.zip"
 
   environment {
     variables = local.app_env
