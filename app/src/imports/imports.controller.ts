@@ -20,7 +20,7 @@ export class ImportsController {
     // Si no llega como text/csv, Nest no lo entrega como texto.
     if (typeof csv !== 'string' || !csv.trim()) {
       throw new BadRequestException(
-        'v2: envía el CSV en el cuerpo con Content-Type: text/csv',
+        'Envía el CSV en el cuerpo con Content-Type: text/csv',
       );
     }
     return this.imports.create(csv);
