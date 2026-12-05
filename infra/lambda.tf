@@ -4,15 +4,20 @@ locals {
 
   # Lo que en tu máquina venía de .env.development, aquí lo pone Terraform.
   app_env = {
-    BUCKET         = aws_s3_bucket.files.bucket
-    QUEUE_URL      = aws_sqs_queue.imports.url
-    IMPORTS_TABLE  = aws_dynamodb_table.imports.name
-    PRODUCTS_TABLE = aws_dynamodb_table.products.name
+    APP_ENV           = local.environment # dev o prod: el código puede saber dónde corre
+    BUCKET            = aws_s3_bucket.files.bucket
+    QUEUE_URL         = aws_sqs_queue.imports.url
+    IMPORTS_TABLE     = aws_dynamodb_table.imports.name
+    PRODUCTS_TABLE    = aws_dynamodb_table.products.name
+    IDEMPOTENCY_TABLE = aws_dynamodb_table.idempotency_keys.name
+    EVENT_BUS         = aws_cloudwatch_event_bus.imports.name
+    # El worker sabe en qué intento va: en el último, da el import por perdido y avisa.
+    MAX_RECEIVE_COUNT = local.max_receive_count
   }
 }
 
 resource "aws_lambda_function" "api" {
-  function_name = "imports-api"
+  function_name = "imports-api-${local.environment}"
   role          = aws_iam_role.api.arn
   runtime       = "nodejs24.x"
   handler       = "dist/lambda.api" # archivo dist/lambda.js, función api
@@ -29,7 +34,7 @@ resource "aws_lambda_function" "api" {
 }
 
 resource "aws_lambda_function" "worker" {
-  function_name = "imports-worker"
+  function_name = "imports-worker-${local.environment}"
   role          = aws_iam_role.worker.arn
   runtime       = "nodejs24.x"
   handler       = "dist/lambda.worker" # mismo zip, otra función

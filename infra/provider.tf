@@ -11,6 +11,10 @@ terraform {
 
 locals {
   localstack = "http://localhost:4566"
+
+  # El entorno sale del workspace de Terraform (dev o prod): cada uno tiene su propio
+  # state, y sus recursos llevan el entorno en el nombre para no pisarse.
+  environment = terraform.workspace
 }
 
 # Todo apunta a LocalStack. Las credenciales "test" son de mentira:
@@ -27,10 +31,13 @@ provider "aws" {
 
   endpoints {
     apigateway = local.localstack
+    cloudwatch = local.localstack
     dynamodb   = local.localstack
+    events     = local.localstack
     iam        = local.localstack
     lambda     = local.localstack
     s3         = local.localstack
+    sns        = local.localstack
     sqs        = local.localstack
   }
 }

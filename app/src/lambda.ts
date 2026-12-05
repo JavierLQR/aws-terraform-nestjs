@@ -12,7 +12,9 @@ import type {
 } from 'aws-lambda';
 
 import { createApp } from './app';
-import { processImport } from './imports/import.processor';
+import { MAX_RECEIVE_COUNT } from './aws';
+import { markImportFailed, processImport } from './imports/import.processor';
+import { logError } from './log';
 
 // ── Lambda de la API ───────────────────────────────────────────
 type ApiHandler = Handler<APIGatewayProxyEvent, APIGatewayProxyResult>;
@@ -46,11 +48,33 @@ export const worker = async (event: SQSEvent): Promise<SQSBatchResponse> => {
   const batchItemFailures: SQSBatchResponse['batchItemFailures'] = [];
 
   for (const record of event.Records) {
+    let importId: string | undefined;
     try {
-      const { importId } = JSON.parse(record.body) as { importId: string };
+      ({ importId } = JSON.parse(record.body) as { importId: string });
       await processImport(importId);
     } catch (error) {
-      console.error(`Falló el mensaje ${record.messageId}`, error);
+      const attempt = Number(record.attributes.ApproximateReceiveCount);
+      logError('Falló el mensaje', {
+        messageId: record.messageId,
+        importId,
+        attempt,
+        error: String(error),
+      });
+
+      // En el último intento, el import se da por perdido: se marca FAILED y se avisa.
+      if (importId && attempt >= MAX_RECEIVE_COUNT) {
+        await markImportFailed(
+          importId,
+          `Agotó los ${MAX_RECEIVE_COUNT} intentos: ${String(error)}`,
+        ).catch((markError: unknown) =>
+          logError('No se pudo marcar el import como fallido', {
+            importId,
+            error: String(markError),
+          }),
+        );
+      }
+
+      // Se reporta igualmente: el mensaje sigue su camino a la DLQ, para poder revisarlo.
       batchItemFailures.push({ itemIdentifier: record.messageId });
     }
   }

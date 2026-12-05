@@ -6,8 +6,13 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
+# Opcional: el entorno a probar (dev o prod). Sin él, usa el workspace seleccionado.
+if [ -n "${1:-}" ]; then
+  terraform -chdir=infra workspace select "$1" >/dev/null
+fi
+
 API=$(terraform -chdir=infra output -raw api_url)
-echo "API: $API"
+echo "API ($(terraform -chdir=infra workspace show)): $API"
 
 # Lee un campo de un JSON con node, porque jq no está instalado.
 field() { node -pe "JSON.parse(require('fs').readFileSync(0, 'utf8')).$1"; }

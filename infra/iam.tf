@@ -19,7 +19,7 @@ locals {
 
 # ── Rol de la API ──────────────────────────────────────────────
 resource "aws_iam_role" "api" {
-  name               = "imports-api"
+  name               = "imports-api-${local.environment}"
   assume_role_policy = local.lambda_trust
 }
 
@@ -30,7 +30,7 @@ resource "aws_iam_role_policy_attachment" "api_logs" {
 
 # Lo que la API puede tocar: subir a uploads/, crear y leer imports, y encolar.
 resource "aws_iam_role_policy" "api" {
-  name = "imports-api"
+  name = "imports-api-${local.environment}"
   role = aws_iam_role.api.id
 
   policy = jsonencode({
@@ -51,13 +51,18 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["sqs:SendMessage"]
         Resource = aws_sqs_queue.imports.arn
       },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = aws_dynamodb_table.idempotency_keys.arn
+      },
     ]
   })
 }
 
 # ── Rol del worker ─────────────────────────────────────────────
 resource "aws_iam_role" "worker" {
-  name               = "imports-worker"
+  name               = "imports-worker-${local.environment}"
   assume_role_policy = local.lambda_trust
 }
 
@@ -69,7 +74,7 @@ resource "aws_iam_role_policy_attachment" "worker_logs" {
 # Lo que el worker puede tocar: leer uploads/, escribir reports/, actualizar imports,
 # guardar productos y consumir la cola.
 resource "aws_iam_role_policy" "worker" {
-  name = "imports-worker"
+  name = "imports-worker-${local.environment}"
   role = aws_iam_role.worker.id
 
   policy = jsonencode({
@@ -99,6 +104,11 @@ resource "aws_iam_role_policy" "worker" {
         Effect   = "Allow"
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
         Resource = aws_sqs_queue.imports.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.imports.arn
       },
     ]
   })

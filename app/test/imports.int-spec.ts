@@ -1,5 +1,6 @@
 // Tests de integración: necesitan LocalStack arriba y "terraform apply" hecho.
 // Se corren con: npm run test:int
+import { randomUUID } from 'node:crypto';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import type { INestApplication } from '@nestjs/common';
 
@@ -8,7 +9,11 @@ import { BUCKET, s3 } from '../src/aws';
 import {
   cleanup,
   getImport,
+  givenIdempotencyKey,
+  givenImport,
   givenImportRecord,
+  takeEvent,
+  trackIdempotencyKey,
   trackImport,
   uniqueSku,
 } from './helpers';
@@ -69,6 +74,79 @@ describe('imports (contra LocalStack)', () => {
       imported: 1,
       rejected: 1,
     });
+
+    // Y el worker desplegado avisa al usuario de cómo terminó.
+    expect(await takeEvent('user', body.id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+      detail: { importId: body.id, total: 2, imported: 1, rejected: 1 },
+    });
+  });
+
+  it('POST con la misma Idempotency-Key devuelve el mismo import en vez de crear otro', async () => {
+    const key = randomUUID();
+    trackIdempotencyKey(key);
+    const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`;
+    const post = () =>
+      fetch(`${url}/imports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
+        body: csv,
+      });
+
+    const first = (await (await post()).json()) as ImportResponse;
+    trackImport(first.id);
+    const retry = await post(); // el cliente reintenta, por ejemplo tras un timeout
+
+    expect(retry.status).toBe(202);
+    expect(((await retry.json()) as ImportResponse).id).toBe(first.id);
+  });
+
+  it('si el POST anterior murió antes de encolar, el reintento con la misma clave lo encola', async () => {
+    // Lo que dejó ese POST: el archivo, el import en PENDING y la clave, pero ningún mensaje.
+    const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`;
+    const id = await givenImport(csv);
+    const key = await givenIdempotencyKey(id, csv);
+
+    const retry = await fetch(`${url}/imports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
+      body: csv,
+    });
+
+    expect(await retry.json()).toEqual({ id, status: 'PENDING' });
+    expect(await waitUntilProcessed(id)).toMatchObject({ status: 'DONE' });
+  });
+
+  it('la misma Idempotency-Key con otro archivo responde 422', async () => {
+    const key = randomUUID();
+    trackIdempotencyKey(key);
+    const post = (body: string) =>
+      fetch(`${url}/imports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
+        body,
+      });
+
+    const first = (await (
+      await post(`sku,nombre,precio\n${uniqueSku()},Teclado,10\n`)
+    ).json()) as ImportResponse;
+    trackImport(first.id);
+    const reused = await post(`sku,nombre,precio\n${uniqueSku()},Mouse,5\n`);
+
+    expect(reused.status).toBe(422);
+  });
+
+  it('POST responde 400 si la Idempotency-Key pasa de 255 caracteres', async () => {
+    const response = await fetch(`${url}/imports`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/csv',
+        'Idempotency-Key': 'x'.repeat(256),
+      },
+      body: `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+    });
+
+    expect(response.status).toBe(400);
   });
 
   it('GET /imports/:id devuelve el import', async () => {

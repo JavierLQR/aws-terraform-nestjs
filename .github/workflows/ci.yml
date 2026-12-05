@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request: # al abrir o actualizar un PR: solo el CI
   push:
-    branches: [main] # al llegar a main: el CI y, si pasa, el CD
+    branches: [main] # al llegar a main: el CI, después dev y después prod
 
 jobs:
   # ── CI: verificar. En cada PR y en cada push a main ─────────────
@@ -53,19 +53,19 @@ jobs:
           path: app/function.zip
           retention-days: 7
 
-  # ── CD: desplegar. Solo en push a main, y solo si el CI pasó ────
-  cd:
+  # ── CD a dev: solo en push a main, y solo si el CI pasó ─────────
+  cd-dev:
     needs: ci
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Nunca dos despliegues a la vez: si llega otro, espera a que acabe este.
+    # Nunca dos despliegues a la vez en el mismo entorno: el siguiente espera.
     concurrency:
-      group: deploy
+      group: deploy-dev
       cancel-in-progress: false
     env:
-      # El token de LocalStack sale de los secretos. Solo lo ve el CD.
+      # El token de LocalStack sale de los secretos. Solo lo ven los jobs de CD.
       LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
 
     steps:
@@ -95,12 +95,8 @@ jobs:
       - name: App - subir artefacto
         run: bash scripts/upload-artifact.sh ${{ github.sha }}
 
-      - name: Terraform - planear y aplicar
-        working-directory: infra
-        run: |
-          terraform init -input=false
-          terraform plan -input=false -var app_version=${{ github.sha }} -out=tfplan
-          terraform apply -input=false tfplan
+      - name: Desplegar en dev
+        run: bash scripts/deploy.sh dev ${{ github.sha }}
 
       - name: App - tests de integración
         working-directory: app
@@ -108,5 +104,69 @@ jobs:
           npm ci
           npm run test:int
 
-      - name: Prueba de humo
-        run: bash scripts/smoke.sh
+      - name: Prueba de humo en dev
+        run: bash scripts/smoke.sh dev
+
+  # ── CD a prod: el MISMO zip, solo si dev pasó sus pruebas ───────
+  cd-prod:
+    needs: cd-dev
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Nunca dos despliegues a la vez en el mismo entorno: el siguiente espera.
+    concurrency:
+      group: deploy-prod
+      cancel-in-progress: false
+    env:
+      # El token de LocalStack sale de los secretos. Solo lo ven los jobs de CD.
+      LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.14.8
+          terraform_wrapper: false
+
+      # En GitHub cada job arranca un LocalStack vacío y hay que volver a subir el
+      # mismo zip; en tu LocalStack ya está, y el script no lo sube otra vez.
+      - name: Recuperar el zip del CI
+        uses: actions/download-artifact@v4
+        with:
+          name: function-zip
+          path: app
+
+      - name: LocalStack - arrancar
+        run: docker compose up -d --wait
+
+      - name: Terraform - bucket del state
+        run: bash scripts/state-bucket.sh
+
+      - name: App - subir artefacto
+        run: bash scripts/upload-artifact.sh ${{ github.sha }}
+
+      # Para el rollback automático: qué versión hay ahora en prod (nada, la primera vez).
+      - name: Recordar la versión actual de prod
+        id: previous
+        run: echo "version=$(bash scripts/current-version.sh prod)" >> "$GITHUB_OUTPUT"
+
+      - name: Desplegar en prod
+        run: bash scripts/deploy.sh prod ${{ github.sha }}
+
+      - name: Prueba de humo en prod
+        id: smoke
+        run: bash scripts/smoke.sh prod
+
+      # Si la versión nueva no pasa la prueba de humo, prod vuelve sola a la anterior.
+      # El job termina en rojo igualmente: el despliegue falló, aunque prod quede sano.
+      - name: Rollback automático
+        if: failure() && steps.smoke.outcome == 'failure' && steps.previous.outputs.version != ''
+        run: |
+          bash scripts/deploy.sh prod ${{ steps.previous.outputs.version }}
+          bash scripts/smoke.sh prod
