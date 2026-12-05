@@ -92,6 +92,35 @@ describe('processImport (contra LocalStack)', () => {
     expect(await takeEvent('user', id)).toMatchObject(failed);
   });
 
+  it('un mensaje repetido de un import ya terminado no lo reprocesa ni vuelve a avisar', async () => {
+    const id = await givenImport(
+      `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+    );
+    await processImport(id);
+    expect(await takeEvent('user', id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+    });
+
+    await processImport(id); // el mismo mensaje, entregado otra vez
+
+    expect(await getImport(id)).toMatchObject({ status: 'DONE' });
+    expect(await takeEvent('user', id, 5)).toBeUndefined(); // ningún aviso nuevo
+  });
+
+  it('un mensaje repetido de un import que ya falló no lo toca ni vuelve a avisar', async () => {
+    const id = await givenImport('esto no es un csv de productos\n');
+    await processImport(id);
+    expect(await takeEvent('team', id)).toMatchObject({
+      'detail-type': 'ImportFailed',
+    });
+    await takeEvent('user', id);
+
+    await processImport(id);
+
+    expect(await getImport(id)).toMatchObject({ status: 'FAILED' });
+    expect(await takeEvent('team', id, 5)).toBeUndefined();
+  });
+
   it('lanza error si el import no existe, y no crea un registro fantasma', async () => {
     const id = newImportId();
 

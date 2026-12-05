@@ -1,3 +1,4 @@
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
@@ -8,8 +9,12 @@ import { publishImportEvent } from './events';
 
 /** Lo que hace el worker con un import. Si lanza error, el mensaje se reintenta. */
 export async function processImport(importId: string): Promise<void> {
+  // Un mensaje repetido de un import que ya terminó no lo reprocesa ni vuelve a avisar.
+  if (!(await claimImport(importId))) {
+    log('Import ya terminado: se ignora el mensaje repetido', { importId });
+    return;
+  }
   log('Procesando import', { importId });
-  await updateImport(importId, { status: 'PROCESSING' });
 
   const file = await s3.send(
     new GetObjectCommand({ Bucket: BUCKET, Key: `uploads/${importId}.csv` }),
@@ -62,6 +67,40 @@ export async function markImportFailed(
   await updateImport(importId, { status: 'FAILED', error: reason });
   await publishImportEvent({ type: 'ImportFailed', importId, reason });
   logError('Import fallido', { importId, reason });
+}
+
+/**
+ * Pasa el import a PROCESSING, solo si todavía no ha terminado. Devuelve false si ya
+ * estaba DONE o FAILED: es un mensaje repetido y no queda nada que hacer.
+ * Se acepta PROCESSING para poder retomar un intento que se cortó a medias.
+ */
+async function claimImport(importId: string): Promise<boolean> {
+  try {
+    await db.send(
+      new UpdateCommand({
+        TableName: IMPORTS_TABLE,
+        Key: { id: importId },
+        UpdateExpression: 'SET #status = :processing',
+        // ponytail: dos copias del mensaje a la vez pasan las dos (PROCESSING → PROCESSING):
+        // el resultado es el mismo, pero ImportCompleted sale dos veces. Si importa, un lease.
+        ConditionExpression:
+          'attribute_exists(id) AND #status IN (:pending, :processing)',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: {
+          ':pending': 'PENDING',
+          ':processing': 'PROCESSING',
+        },
+        // Si la condición falla, DynamoDB devuelve el registro que encontró, sin otra lectura.
+        ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+      }),
+    );
+    return true;
+  } catch (error) {
+    if (!(error instanceof ConditionalCheckFailedException)) throw error;
+    // Sin registro, el import no existe; con registro, es que ya terminó.
+    if (!error.Item) throw new Error(`No existe el import ${importId}`);
+    return false;
+  }
 }
 
 // Los alias (#k0, :v0) evitan chocar con palabras reservadas de DynamoDB como "status".

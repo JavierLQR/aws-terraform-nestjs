@@ -4,12 +4,13 @@ locals {
 
   # Lo que en tu máquina venía de .env.development, aquí lo pone Terraform.
   app_env = {
-    APP_ENV        = local.environment # dev o prod: el código puede saber dónde corre
-    BUCKET         = aws_s3_bucket.files.bucket
-    QUEUE_URL      = aws_sqs_queue.imports.url
-    IMPORTS_TABLE  = aws_dynamodb_table.imports.name
-    PRODUCTS_TABLE = aws_dynamodb_table.products.name
-    EVENT_BUS      = aws_cloudwatch_event_bus.imports.name
+    APP_ENV           = local.environment # dev o prod: el código puede saber dónde corre
+    BUCKET            = aws_s3_bucket.files.bucket
+    QUEUE_URL         = aws_sqs_queue.imports.url
+    IMPORTS_TABLE     = aws_dynamodb_table.imports.name
+    PRODUCTS_TABLE    = aws_dynamodb_table.products.name
+    IDEMPOTENCY_TABLE = aws_dynamodb_table.idempotency_keys.name
+    EVENT_BUS         = aws_cloudwatch_event_bus.imports.name
     # El worker sabe en qué intento va: en el último, da el import por perdido y avisa.
     MAX_RECEIVE_COUNT = local.max_receive_count
   }

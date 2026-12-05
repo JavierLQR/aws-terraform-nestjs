@@ -1,5 +1,5 @@
 // Utilidades para los tests de integración (los que hablan con LocalStack).
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import {
@@ -8,14 +8,28 @@ import {
   ReceiveMessageCommand,
 } from '@aws-sdk/client-sqs';
 
-import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3, sqs } from '../src/aws';
+import {
+  BUCKET,
+  IDEMPOTENCY_TABLE,
+  IMPORTS_TABLE,
+  PRODUCTS_TABLE,
+  db,
+  s3,
+  sqs,
+} from '../src/aws';
 
 const createdImports: string[] = [];
 const createdSkus: string[] = [];
+const createdIdempotencyKeys: string[] = [];
 
 /** Anota un import para borrarlo al final: archivo, reporte y registro. */
 export function trackImport(id: string): void {
   createdImports.push(id);
+}
+
+/** Anota una Idempotency-Key para borrarla al final. */
+export function trackIdempotencyKey(key: string): void {
+  createdIdempotencyKeys.push(key);
 }
 
 /** Un id de import nuevo. Se anota para limpiarlo al final, exista o no. */
@@ -57,6 +71,26 @@ export async function givenImport(csv: string): Promise<string> {
   return id;
 }
 
+/** Guarda una Idempotency-Key que apunta a ese import, como la deja un POST con ese archivo. */
+export async function givenIdempotencyKey(
+  importId: string,
+  csv: string,
+): Promise<string> {
+  const idempotencyKey = randomUUID();
+  trackIdempotencyKey(idempotencyKey);
+  await db.send(
+    new PutCommand({
+      TableName: IDEMPOTENCY_TABLE,
+      Item: {
+        idempotencyKey,
+        importId,
+        bodyHash: createHash('sha256').update(csv).digest('hex'),
+      },
+    }),
+  );
+  return idempotencyKey;
+}
+
 export async function getImport(id: string) {
   const { Item } = await db.send(
     new GetCommand({ TableName: IMPORTS_TABLE, Key: { id } }),
@@ -79,6 +113,14 @@ export async function cleanup(): Promise<void> {
     ...createdSkus.map((sku) =>
       db.send(new DeleteCommand({ TableName: PRODUCTS_TABLE, Key: { sku } })),
     ),
+    ...createdIdempotencyKeys.map((idempotencyKey) =>
+      db.send(
+        new DeleteCommand({
+          TableName: IDEMPOTENCY_TABLE,
+          Key: { idempotencyKey },
+        }),
+      ),
+    ),
   ]);
 }
 
@@ -89,17 +131,18 @@ type ImportEventMessage = {
 
 /**
  * Espera a que llegue al buzón (team o user) el evento de ese import, lo saca del
- * buzón y lo devuelve. undefined si no llega en unos 30 segundos.
+ * buzón y lo devuelve. undefined si no llega en unos `seconds` segundos.
  */
 export async function takeEvent(
   inbox: 'team' | 'user',
   importId: string,
+  seconds = 30,
 ): Promise<ImportEventMessage | undefined> {
   const QueueName =
     inbox === 'team' ? process.env.TEAM_INBOX : process.env.USER_INBOX;
   const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName }));
 
-  for (let attempt = 0; attempt < 30; attempt++) {
+  for (let attempt = 0; attempt < seconds; attempt++) {
     const { Messages = [] } = await sqs.send(
       new ReceiveMessageCommand({
         QueueUrl,

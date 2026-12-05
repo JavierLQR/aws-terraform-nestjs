@@ -25,5 +25,6 @@ export const QUEUE_URL = required('QUEUE_URL');
 export const IMPORTS_TABLE = required('IMPORTS_TABLE');
 export const PRODUCTS_TABLE = required('PRODUCTS_TABLE');
 export const EVENT_BUS = required('EVENT_BUS');
+export const IDEMPOTENCY_TABLE = required('IDEMPOTENCY_TABLE');
 // Intentos de un mensaje antes de ir a la DLQ: el maxReceiveCount de la cola.
 export const MAX_RECEIVE_COUNT = Number(required('MAX_RECEIVE_COUNT'));

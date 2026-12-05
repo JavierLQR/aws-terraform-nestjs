@@ -51,6 +51,11 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["sqs:SendMessage"]
         Resource = aws_sqs_queue.imports.arn
       },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:PutItem"]
+        Resource = aws_dynamodb_table.idempotency_keys.arn
+      },
     ]
   })
 }

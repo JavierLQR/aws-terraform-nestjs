@@ -35,3 +35,23 @@ resource "aws_dynamodb_table" "products" {
     type = "S"
   }
 }
+
+# Claves de idempotencia de la API: si un cliente repite la petición con la misma
+# clave, recibe el mismo import en vez de crear otro. Caducan solas a las 24 horas.
+resource "aws_dynamodb_table" "idempotency_keys" {
+  name         = "idempotency-keys-${local.environment}"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "idempotencyKey"
+
+  attribute {
+    name = "idempotencyKey"
+    type = "S"
+  }
+
+  # DynamoDB borra cada registro cuando pasa la fecha guardada en expiresAt. No al instante:
+  # en AWS puede tardar unos días, y mientras tanto la clave sigue valiendo.
+  ttl {
+    attribute_name = "expiresAt"
+    enabled        = true
+  }
+}
