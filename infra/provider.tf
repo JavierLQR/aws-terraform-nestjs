@@ -31,10 +31,12 @@ provider "aws" {
 
   endpoints {
     apigateway = local.localstack
+    cloudwatch = local.localstack
     dynamodb   = local.localstack
     iam        = local.localstack
     lambda     = local.localstack
     s3         = local.localstack
+    sns        = local.localstack
     sqs        = local.localstack
   }
 }
