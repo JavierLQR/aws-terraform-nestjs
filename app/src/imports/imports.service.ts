@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
-import { SendMessageCommand } from '@aws-sdk/client-sqs';
 import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import {
   Injectable,
@@ -9,15 +8,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
-import {
-  BUCKET,
-  IDEMPOTENCY_TABLE,
-  IMPORTS_TABLE,
-  QUEUE_URL,
-  db,
-  s3,
-  sqs,
-} from '../aws';
+import { BUCKET, IDEMPOTENCY_TABLE, IMPORTS_TABLE, db, s3 } from '../aws';
 
 // Durante cuánto tiempo una Idempotency-Key sirve para reintentar la misma petición.
 const KEY_TTL_SECONDS = 24 * 60 * 60;
@@ -42,9 +33,9 @@ export class ImportsService {
       }),
     );
 
-    // 2. El registro del import, a DynamoDB, si no existe ya. Si existe, es un reintento
-    //    y se responde con el estado que tenga.
-    let status = 'PENDING';
+    // 2. El registro del import, a DynamoDB, si no existe ya. Al guardarlo, el stream de la
+    //    tabla lo anota y el relay avisa al worker: la API no habla con la cola, así que no
+    //    hay doble escritura. Si ya existía, es un reintento y se responde con su estado.
     try {
       await db.send(
         new PutCommand({
@@ -58,22 +49,10 @@ export class ImportsService {
       );
     } catch (error) {
       if (!(error instanceof ConditionalCheckFailedException)) throw error;
-      status = error.Item?.status?.S as string;
+      return { id, status: error.Item?.status?.S as string };
     }
 
-    // 3. El aviso para el worker, a SQS, mientras siga pendiente: si el intento anterior
-    //    murió antes de llegar aquí, el reintento lo arregla. Un aviso de más no hace daño,
-    //    porque el worker ignora los imports que ya terminaron.
-    if (status === 'PENDING') {
-      await sqs.send(
-        new SendMessageCommand({
-          QueueUrl: QUEUE_URL,
-          MessageBody: JSON.stringify({ importId: id }),
-        }),
-      );
-    }
-
-    return { id, status };
+    return { id, status: 'PENDING' };
   }
 
   async get(id: string) {

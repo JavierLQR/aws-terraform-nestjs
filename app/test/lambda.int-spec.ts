@@ -116,7 +116,7 @@ describe('lambda api (contra LocalStack)', () => {
     );
 
     expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ id, status: 'PENDING' });
+    expect(JSON.parse(response.body)).toEqual({ id, status: 'PROCESSING' });
   });
 });
 
