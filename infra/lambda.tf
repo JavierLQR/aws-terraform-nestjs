@@ -9,6 +9,9 @@ locals {
     QUEUE_URL      = aws_sqs_queue.imports.url
     IMPORTS_TABLE  = aws_dynamodb_table.imports.name
     PRODUCTS_TABLE = aws_dynamodb_table.products.name
+    EVENT_BUS      = aws_cloudwatch_event_bus.imports.name
+    # El worker sabe en qué intento va: en el último, da el import por perdido y avisa.
+    MAX_RECEIVE_COUNT = local.max_receive_count
   }
 }
 

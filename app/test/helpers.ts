@@ -2,8 +2,13 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  DeleteMessageCommand,
+  GetQueueUrlCommand,
+  ReceiveMessageCommand,
+} from '@aws-sdk/client-sqs';
 
-import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../src/aws';
+import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3, sqs } from '../src/aws';
 
 const createdImports: string[] = [];
 const createdSkus: string[] = [];
@@ -75,4 +80,46 @@ export async function cleanup(): Promise<void> {
       db.send(new DeleteCommand({ TableName: PRODUCTS_TABLE, Key: { sku } })),
     ),
   ]);
+}
+
+type ImportEventMessage = {
+  'detail-type': string;
+  detail: { importId: string } & Record<string, unknown>;
+};
+
+/**
+ * Espera a que llegue al buzón (team o user) el evento de ese import, lo saca del
+ * buzón y lo devuelve. undefined si no llega en unos 30 segundos.
+ */
+export async function takeEvent(
+  inbox: 'team' | 'user',
+  importId: string,
+): Promise<ImportEventMessage | undefined> {
+  const QueueName =
+    inbox === 'team' ? process.env.TEAM_INBOX : process.env.USER_INBOX;
+  const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName }));
+
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { Messages = [] } = await sqs.send(
+      new ReceiveMessageCommand({
+        QueueUrl,
+        MaxNumberOfMessages: 10,
+        WaitTimeSeconds: 1,
+        VisibilityTimeout: 2, // lo que no es nuestro reaparece enseguida para otros tests
+      }),
+    );
+    for (const message of Messages) {
+      const event = JSON.parse(message.Body ?? '{}') as ImportEventMessage;
+      if (event.detail?.importId === importId) {
+        await sqs.send(
+          new DeleteMessageCommand({
+            QueueUrl,
+            ReceiptHandle: message.ReceiptHandle,
+          }),
+        );
+        return event;
+      }
+    }
+  }
+  return undefined;
 }

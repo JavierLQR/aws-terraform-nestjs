@@ -14,17 +14,18 @@ import {
   givenImport,
   givenImportRecord,
   newImportId,
+  takeEvent,
   uniqueSku,
 } from './helpers';
 
-/** Un mensaje de SQS tal como lo entrega AWS a una Lambda. */
-function sqsRecord(messageId: string, body: string): SQSRecord {
+/** Un mensaje de SQS tal como lo entrega AWS a una Lambda, en su intento número `attempt`. */
+function sqsRecord(messageId: string, body: string, attempt = 1): SQSRecord {
   return {
     messageId,
     receiptHandle: `handle-${messageId}`,
     body,
     attributes: {
-      ApproximateReceiveCount: '1',
+      ApproximateReceiveCount: String(attempt),
       SentTimestamp: '1700000000000',
       SenderId: '000000000000',
       ApproximateFirstReceiveTimestamp: '1700000000001',
@@ -122,6 +123,7 @@ describe('lambda api (contra LocalStack)', () => {
 describe('lambda worker (contra LocalStack)', () => {
   // El worker escribe cada fallo en el log; aquí se silencia para no ensuciar la salida.
   beforeAll(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
@@ -159,6 +161,43 @@ describe('lambda worker (contra LocalStack)', () => {
       batchItemFailures: [{ itemIdentifier: 'msg-malo' }],
     });
     expect(await getImport(good)).toMatchObject({ status: 'DONE' });
+  });
+
+  it('en un intento que no es el último, solo reporta el fallo: el import sigue en PROCESSING', async () => {
+    const id = await givenImportRecord(); // sin archivo en S3: el procesado falla
+
+    const result = await worker(
+      sqsEvent(sqsRecord('msg-1', JSON.stringify({ importId: id }), 1)),
+    );
+
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: 'msg-1' }],
+    });
+    expect(await getImport(id)).toMatchObject({ status: 'PROCESSING' });
+  });
+
+  it('en el último intento da el import por perdido: lo marca FAILED y avisa al equipo', async () => {
+    const id = await givenImportRecord();
+
+    const result = await worker(
+      sqsEvent(sqsRecord('msg-3', JSON.stringify({ importId: id }), 3)),
+    );
+
+    // El mensaje sigue fallando, así que SQS lo manda a la DLQ para poder revisarlo.
+    expect(result).toEqual({
+      batchItemFailures: [{ itemIdentifier: 'msg-3' }],
+    });
+    expect(await getImport(id)).toMatchObject({
+      status: 'FAILED',
+      error: expect.stringMatching(/3 intentos/) as string,
+    });
+    expect(await takeEvent('team', id)).toMatchObject({
+      'detail-type': 'ImportFailed',
+      detail: {
+        importId: id,
+        reason: expect.stringMatching(/3 intentos/) as string,
+      },
+    });
   });
 
   it('reporta como fallido un mensaje cuyo cuerpo no es JSON, en vez de romperse', async () => {

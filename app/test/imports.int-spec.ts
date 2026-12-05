@@ -9,6 +9,7 @@ import {
   cleanup,
   getImport,
   givenImportRecord,
+  takeEvent,
   trackImport,
   uniqueSku,
 } from './helpers';
@@ -68,6 +69,12 @@ describe('imports (contra LocalStack)', () => {
       status: 'DONE',
       imported: 1,
       rejected: 1,
+    });
+
+    // Y el worker desplegado avisa al usuario de cómo terminó.
+    expect(await takeEvent('user', body.id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+      detail: { importId: body.id, total: 2, imported: 1, rejected: 1 },
     });
   });
 

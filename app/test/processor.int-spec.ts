@@ -10,11 +10,21 @@ import {
   givenImport,
   givenImportRecord,
   newImportId,
+  takeEvent,
   uniqueSku,
 } from './helpers';
 
 describe('processImport (contra LocalStack)', () => {
-  afterAll(cleanup);
+  // processImport escribe sus logs; aquí se silencian para no ensuciar la salida.
+  beforeAll(() => {
+    jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterAll(async () => {
+    jest.restoreAllMocks();
+    await cleanup();
+  });
 
   it('guarda los productos válidos, escribe el reporte de rechazados y marca el import como DONE', async () => {
     const sku = uniqueSku();
@@ -52,6 +62,12 @@ describe('processImport (contra LocalStack)', () => {
         reason: expect.stringMatching(/sku/i) as string,
       },
     ]);
+
+    // Y avisa al usuario de cómo terminó su import.
+    expect(await takeEvent('user', id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+      detail: { importId: id, total: 3, imported: 1, rejected: 2 },
+    });
   });
 
   it('marca el import como FAILED, sin lanzar error, si el archivo no es un CSV de productos', async () => {
@@ -63,6 +79,17 @@ describe('processImport (contra LocalStack)', () => {
       status: 'FAILED',
       error: expect.stringMatching(/sku,nombre,precio/) as string,
     });
+
+    // Avisa al equipo y al usuario de que falló, y por qué.
+    const failed = {
+      'detail-type': 'ImportFailed',
+      detail: {
+        importId: id,
+        reason: expect.stringMatching(/sku,nombre,precio/) as string,
+      },
+    };
+    expect(await takeEvent('team', id)).toMatchObject(failed);
+    expect(await takeEvent('user', id)).toMatchObject(failed);
   });
 
   it('lanza error si el import no existe, y no crea un registro fantasma', async () => {

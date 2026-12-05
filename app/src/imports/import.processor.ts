@@ -2,10 +2,13 @@ import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../aws';
+import { log, logError } from '../log';
 import { InvalidCsvError, parseProducts } from './csv';
+import { publishImportEvent } from './events';
 
 /** Lo que hace el worker con un import. Si lanza error, el mensaje se reintenta. */
 export async function processImport(importId: string): Promise<void> {
+  log('Procesando import', { importId });
   await updateImport(importId, { status: 'PROCESSING' });
 
   const file = await s3.send(
@@ -19,7 +22,7 @@ export async function processImport(importId: string): Promise<void> {
   } catch (error) {
     if (!(error instanceof InvalidCsvError)) throw error;
     // Archivo inservible: se marca y se da por atendido, porque reintentar no lo arregla.
-    await updateImport(importId, { status: 'FAILED', error: error.message });
+    await markImportFailed(importId, error.message);
     return;
   }
   const { valid, rejected } = parsed;
@@ -39,13 +42,26 @@ export async function processImport(importId: string): Promise<void> {
     }),
   );
 
-  await updateImport(importId, {
-    status: 'DONE',
+  const summary = {
     total: valid.length + rejected.length,
     imported: valid.length,
     rejected: rejected.length,
-    reportKey,
-  });
+  };
+  await updateImport(importId, { status: 'DONE', ...summary, reportKey });
+  // Si el evento no se publica, el error hace que se reintente: el reproceso es
+  // idempotente y el evento podría llegar dos veces, nunca ninguna.
+  await publishImportEvent({ type: 'ImportCompleted', importId, ...summary });
+  log('Import terminado', { importId, ...summary });
+}
+
+/** Da un import por fallido para siempre y avisa con un evento ImportFailed. */
+export async function markImportFailed(
+  importId: string,
+  reason: string,
+): Promise<void> {
+  await updateImport(importId, { status: 'FAILED', error: reason });
+  await publishImportEvent({ type: 'ImportFailed', importId, reason });
+  logError('Import fallido', { importId, reason });
 }
 
 // Los alias (#k0, :v0) evitan chocar con palabras reservadas de DynamoDB como "status".

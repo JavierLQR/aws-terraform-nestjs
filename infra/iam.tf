@@ -100,6 +100,11 @@ resource "aws_iam_role_policy" "worker" {
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
         Resource = aws_sqs_queue.imports.arn
       },
+      {
+        Effect   = "Allow"
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.imports.arn
+      },
     ]
   })
 }

@@ -33,6 +33,7 @@ provider "aws" {
     apigateway = local.localstack
     cloudwatch = local.localstack
     dynamodb   = local.localstack
+    events     = local.localstack
     iam        = local.localstack
     lambda     = local.localstack
     s3         = local.localstack
