@@ -36,6 +36,58 @@ resource "aws_dynamodb_table" "imports" {
     name = "SK"
     type = "S"
   }
+
+  attribute {
+    name = "status"
+    type = "S"
+  }
+
+  attribute {
+    name = "createdAt"
+    type = "S"
+  }
+
+  attribute {
+    name = "entity"
+    type = "S"
+  }
+
+  # Dos índices para listar imports del más nuevo al más viejo (GET /imports): por estado, o
+  # todos. Son dispersos: solo entran los items que tienen las dos claves del índice, así que
+  # las filas rechazadas (sin status ni createdAt) se quedan fuera. Añadirlos no reemplaza la
+  # tabla: DynamoDB los construye en caliente. Sus lecturas son eventualmente consistentes:
+  # un import recién creado puede tardar un instante en aparecer.
+  # ponytail: los dos concentran las escrituras en pocas particiones (4 estados, una sola para
+  # "Todos"); sobra aquí, y a gran escala se reparte la clave (por ejemplo, por día)
+  global_secondary_index {
+    name            = "by-status"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "status"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "createdAt"
+      key_type       = "RANGE"
+    }
+  }
+
+  global_secondary_index {
+    name            = "by-date"
+    projection_type = "ALL"
+
+    key_schema {
+      attribute_name = "entity"
+      key_type       = "HASH"
+    }
+
+    key_schema {
+      attribute_name = "createdAt"
+      key_type       = "RANGE"
+    }
+  }
 }
 
 # Los productos importados. El sku es la clave: reimportar uno lo sobrescribe.

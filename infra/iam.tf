@@ -44,9 +44,10 @@ resource "aws_iam_role_policy" "api" {
         Resource = "${aws_s3_bucket.files.arn}/uploads/*"
       },
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"]
-        Resource = aws_dynamodb_table.imports.arn
+        Effect = "Allow"
+        Action = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"]
+        # La tabla y sus índices: consultar un índice es otro recurso para IAM.
+        Resource = [aws_dynamodb_table.imports.arn, "${aws_dynamodb_table.imports.arn}/index/*"]
       },
       {
         Effect   = "Allow"
