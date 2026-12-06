@@ -101,11 +101,6 @@ resource "aws_iam_role_policy" "worker" {
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
         Resource = aws_sqs_queue.imports.arn
       },
-      {
-        Effect   = "Allow"
-        Action   = ["events:PutEvents"]
-        Resource = aws_cloudwatch_event_bus.imports.arn
-      },
     ]
   })
 }
@@ -121,7 +116,8 @@ resource "aws_iam_role_policy_attachment" "relay_logs" {
   policy_arn = local.lambda_logs_policy
 }
 
-# Lo que el relay puede tocar: leer el stream de la tabla imports y encolar.
+# Lo que el relay puede tocar: leer el stream de la tabla imports, encolar y publicar los
+# eventos de negocio.
 resource "aws_iam_role_policy" "relay" {
   name = "imports-relay-${local.environment}"
   role = aws_iam_role.relay.id
@@ -139,6 +135,11 @@ resource "aws_iam_role_policy" "relay" {
         Effect   = "Allow"
         Action   = ["sqs:SendMessage"]
         Resource = aws_sqs_queue.imports.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["events:PutEvents"]
+        Resource = aws_cloudwatch_event_bus.imports.arn
       },
     ]
   })

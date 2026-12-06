@@ -49,7 +49,8 @@ resource "aws_lambda_function" "worker" {
   }
 }
 
-# El cartero: lo llama el stream de la tabla imports y encola cada import nuevo (trigger.tf).
+# El cartero: lo llama el stream de la tabla imports (trigger.tf). Encola cada import nuevo
+# y publica el evento de cada uno que termina.
 resource "aws_lambda_function" "relay" {
   function_name = "imports-relay-${local.environment}"
   role          = aws_iam_role.relay.arn

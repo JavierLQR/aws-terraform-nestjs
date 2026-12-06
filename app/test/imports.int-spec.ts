@@ -2,10 +2,11 @@
 // Se corren con: npm run test:int
 import { randomUUID } from 'node:crypto';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { INestApplication } from '@nestjs/common';
 
 import { createApp } from '../src/app';
-import { BUCKET, s3 } from '../src/aws';
+import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
 import {
   cleanup,
   getImport,
@@ -111,6 +112,23 @@ describe('imports (contra LocalStack)', () => {
     expect(await waitUntilProcessed(id)).toMatchObject({
       status: 'DONE',
       imported: 1,
+    });
+  });
+
+  it('un import que pasa a DONE avisa al usuario aunque el worker no publique nada', async () => {
+    // Como si el worker hubiera guardado DONE y muerto justo después: nadie publicó nada.
+    const id = await givenImportRecord();
+    await db.send(
+      new PutCommand({
+        TableName: IMPORTS_TABLE,
+        Item: { id, status: 'DONE', total: 1, imported: 1, rejected: 0 },
+      }),
+    );
+
+    // El stream anotó el cambio a DONE y el relay publicó el evento.
+    expect(await takeEvent('user', id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+      detail: { importId: id, total: 1, imported: 1, rejected: 0 },
     });
   });
 

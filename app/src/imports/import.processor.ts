@@ -5,7 +5,6 @@ import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../aws';
 import { log, logError } from '../log';
 import { InvalidCsvError, parseProducts } from './csv';
-import { publishImportEvent } from './events';
 
 /** Lo que hace el worker con un import. Si lanza error, el mensaje se reintenta. */
 export async function processImport(importId: string): Promise<void> {
@@ -52,20 +51,18 @@ export async function processImport(importId: string): Promise<void> {
     imported: valid.length,
     rejected: rejected.length,
   };
+  // Al guardar DONE, el stream lo anota y el relay publica ImportCompleted: el aviso sale
+  // aunque el worker muera justo después.
   await updateImport(importId, { status: 'DONE', ...summary, reportKey });
-  // Si el evento no se publica, el error hace que se reintente: el reproceso es
-  // idempotente y el evento podría llegar dos veces, nunca ninguna.
-  await publishImportEvent({ type: 'ImportCompleted', importId, ...summary });
   log('Import terminado', { importId, ...summary });
 }
 
-/** Da un import por fallido para siempre y avisa con un evento ImportFailed. */
+/** Da un import por fallido para siempre. El relay publica ImportFailed al ver el FAILED. */
 export async function markImportFailed(
   importId: string,
   reason: string,
 ): Promise<void> {
   await updateImport(importId, { status: 'FAILED', error: reason });
-  await publishImportEvent({ type: 'ImportFailed', importId, reason });
   logError('Import fallido', { importId, reason });
 }
 
