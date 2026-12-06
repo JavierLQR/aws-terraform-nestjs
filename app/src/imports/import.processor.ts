@@ -1,10 +1,11 @@
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
-import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 
 import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../aws';
 import { log, logError } from '../log';
 import { InvalidCsvError, parseProducts } from './csv';
+import { importKey, rejectedRowItem } from './table';
 
 /** Lo que hace el worker con un import. Si lanza error, el mensaje se reintenta. */
 export async function processImport(importId: string): Promise<void> {
@@ -36,15 +37,16 @@ export async function processImport(importId: string): Promise<void> {
     await db.send(new PutCommand({ TableName: PRODUCTS_TABLE, Item: product }));
   }
 
-  const reportKey = `reports/${importId}.json`;
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: BUCKET,
-      Key: reportKey,
-      Body: JSON.stringify(rejected, null, 2),
-      ContentType: 'application/json',
-    }),
-  );
+  // Cada rechazada, como una hoja más en la carpeta del import (GET /imports/:id/rejected).
+  // ponytail: un PutItem por fila, igual que los productos
+  for (const row of rejected) {
+    await db.send(
+      new PutCommand({
+        TableName: IMPORTS_TABLE,
+        Item: rejectedRowItem(importId, row),
+      }),
+    );
+  }
 
   const summary = {
     total: valid.length + rejected.length,
@@ -53,7 +55,7 @@ export async function processImport(importId: string): Promise<void> {
   };
   // Al guardar DONE, el stream lo anota y el relay publica ImportCompleted: el aviso sale
   // aunque el worker muera justo después.
-  await updateImport(importId, { status: 'DONE', ...summary, reportKey });
+  await updateImport(importId, { status: 'DONE', ...summary });
   log('Import terminado', { importId, ...summary });
 }
 
@@ -76,12 +78,12 @@ async function claimImport(importId: string): Promise<boolean> {
     await db.send(
       new UpdateCommand({
         TableName: IMPORTS_TABLE,
-        Key: { id: importId },
+        Key: importKey(importId),
         UpdateExpression: 'SET #status = :processing',
-        // ponytail: dos copias del mensaje a la vez pasan las dos (PROCESSING → PROCESSING):
-        // el resultado es el mismo, pero ImportCompleted sale dos veces. Si importa, un lease.
+        // ponytail: dos copias del mensaje a la vez pasan las dos (PROCESSING → PROCESSING)
+        // y el trabajo se hace dos veces, con el mismo resultado. Si importa, un lease.
         ConditionExpression:
-          'attribute_exists(id) AND #status IN (:pending, :processing)',
+          'attribute_exists(PK) AND #status IN (:pending, :processing)',
         ExpressionAttributeNames: { '#status': 'status' },
         ExpressionAttributeValues: {
           ':pending': 'PENDING',
@@ -109,9 +111,9 @@ async function updateImport(
   await db.send(
     new UpdateCommand({
       TableName: IMPORTS_TABLE,
-      Key: { id },
+      Key: importKey(id),
       // Sin esto, actualizar un import que no existe lo crearía de la nada.
-      ConditionExpression: 'attribute_exists(id)',
+      ConditionExpression: 'attribute_exists(PK)',
       UpdateExpression: `SET ${keys.map((_, i) => `#k${i} = :v${i}`).join(', ')}`,
       ExpressionAttributeNames: Object.fromEntries(
         keys.map((key, i) => [`#k${i}`, key]),

@@ -1,14 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
-import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import { GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 
 import { BUCKET, IDEMPOTENCY_TABLE, IMPORTS_TABLE, db, s3 } from '../aws';
+import {
+  decodeRejectedCursor,
+  encodeCursor,
+  importItem,
+  importKey,
+  withoutKeys,
+} from './table';
 
 // Durante cuánto tiempo una Idempotency-Key sirve para reintentar la misma petición.
 const KEY_TTL_SECONDS = 24 * 60 * 60;
@@ -40,8 +48,11 @@ export class ImportsService {
       await db.send(
         new PutCommand({
           TableName: IMPORTS_TABLE,
-          Item: { id, status: 'PENDING', createdAt: new Date().toISOString() },
-          ConditionExpression: 'attribute_not_exists(id)',
+          Item: importItem(id, {
+            status: 'PENDING',
+            createdAt: new Date().toISOString(),
+          }),
+          ConditionExpression: 'attribute_not_exists(PK)',
           // Si la condición falla, DynamoDB devuelve el registro que encontró, sin otra
           // lectura. Viene en su formato crudo: { status: { S: 'DONE' } }, S = texto.
           ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
@@ -57,10 +68,42 @@ export class ImportsService {
 
   async get(id: string) {
     const { Item } = await db.send(
-      new GetCommand({ TableName: IMPORTS_TABLE, Key: { id } }),
+      new GetCommand({ TableName: IMPORTS_TABLE, Key: importKey(id) }),
     );
     if (!Item) throw new NotFoundException(`No existe el import ${id}`);
-    return Item;
+    return withoutKeys(Item);
+  }
+
+  /** Las filas rechazadas de un import, en orden de línea y por páginas. */
+  async listRejected(id: string, limit: number, cursor?: string) {
+    await this.get(id); // 404 si el import no existe
+
+    const startKey =
+      cursor === undefined ? undefined : decodeRejectedCursor(cursor, id);
+    if (cursor !== undefined && !startKey) {
+      throw new BadRequestException('cursor inválido');
+    }
+
+    // Una sola consulta: la carpeta del import (PK) y, dentro, las hojas que empiezan
+    // por REJECTED#. Vienen ordenadas por la SK, es decir, por número de línea.
+    const { Items = [], LastEvaluatedKey } = await db.send(
+      new QueryCommand({
+        TableName: IMPORTS_TABLE,
+        KeyConditionExpression: 'PK = :pk AND begins_with(SK, :rejected)',
+        ExpressionAttributeValues: {
+          ':pk': importKey(id).PK,
+          ':rejected': 'REJECTED#',
+        },
+        Limit: limit,
+        ExclusiveStartKey: startKey,
+      }),
+    );
+
+    return {
+      items: Items.map(withoutKeys),
+      // Si DynamoDB paró por el Limit, dice dónde se quedó: de ahí sale la siguiente página.
+      nextCursor: LastEvaluatedKey ? encodeCursor(LastEvaluatedKey) : undefined,
+    };
   }
 
   /**

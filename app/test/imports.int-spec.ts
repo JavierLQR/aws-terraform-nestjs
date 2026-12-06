@@ -7,11 +7,13 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createApp } from '../src/app';
 import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
+import { importItem } from '../src/imports/table';
 import {
   cleanup,
   getImport,
   givenImport,
   givenImportRecord,
+  givenRejectedRows,
   takeEvent,
   trackIdempotencyKey,
   trackImport,
@@ -19,6 +21,10 @@ import {
 } from './helpers';
 
 type ImportResponse = { id: string; status: string };
+type RejectedPage = {
+  items: { line: number; raw: string; reason: string }[];
+  nextCursor?: string;
+};
 
 /** Espera a que el worker (la Lambda que dispara la cola) termine el import. Se rinde a los 30 s. */
 async function waitUntilProcessed(id: string) {
@@ -121,7 +127,12 @@ describe('imports (contra LocalStack)', () => {
     await db.send(
       new PutCommand({
         TableName: IMPORTS_TABLE,
-        Item: { id, status: 'DONE', total: 1, imported: 1, rejected: 0 },
+        Item: importItem(id, {
+          status: 'DONE',
+          total: 1,
+          imported: 1,
+          rejected: 0,
+        }),
       }),
     );
 
@@ -171,6 +182,49 @@ describe('imports (contra LocalStack)', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
+  });
+
+  it('GET /imports/:id/rejected devuelve las filas rechazadas, de 2 en 2 con un cursor', async () => {
+    const id = await givenImportRecord('DONE');
+    await givenRejectedRows(id, [
+      { line: 2, raw: 'A-001,,10', reason: 'falta el nombre' },
+      { line: 5, raw: 'A-002,Mouse,abc', reason: 'precio inválido' },
+      { line: 12, raw: ',Monitor,499', reason: 'falta el sku' },
+    ]);
+
+    const first = await fetch(`${url}/imports/${id}/rejected?limit=2`);
+    const page1 = (await first.json()) as RejectedPage;
+
+    // En orden de línea: el 12 va después del 5 gracias a los ceros de la SK.
+    expect(first.status).toBe(200);
+    expect(page1.items.map((row) => row.line)).toEqual([2, 5]);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+
+    const second = await fetch(
+      `${url}/imports/${id}/rejected?limit=2&cursor=${page1.nextCursor}`,
+    );
+
+    // La última página no trae cursor: no queda nada más.
+    expect(await second.json()).toEqual({
+      items: [{ line: 12, raw: ',Monitor,499', reason: 'falta el sku' }],
+    });
+  });
+
+  it('GET /imports/:id/rejected responde 404 si ese import no existe', async () => {
+    const response = await fetch(`${url}/imports/no-existe/rejected`);
+
+    expect(response.status).toBe(404);
+  });
+
+  it.each([
+    ['un cursor inventado', 'cursor=basura'],
+    ['un limit fuera de rango', 'limit=500'],
+  ])('GET /imports/:id/rejected responde 400 con %s', async (_caso, query) => {
+    const id = await givenImportRecord('DONE');
+
+    const response = await fetch(`${url}/imports/${id}/rejected?${query}`);
+
+    expect(response.status).toBe(400);
   });
 
   it('GET /imports/:id responde 404 si ese import no existe', async () => {

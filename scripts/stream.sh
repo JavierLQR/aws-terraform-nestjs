@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Muestra, en orden, los cambios que DynamoDB fue anotando en el stream de la tabla imports:
-# un INSERT cuando se crea un import y un MODIFY cada vez que cambia. Solo lee, no borra nada.
+# un INSERT cuando se crea un import o una fila rechazada, y un MODIFY cada vez que un import
+# cambia. Solo lee, no borra nada.
 #   bash scripts/stream.sh <dev|prod>
 set -euo pipefail
 
@@ -13,10 +14,10 @@ aws_local() {
 }
 
 # El stream es parte de la tabla: si está prendido, la tabla dice cuál es.
-STREAM=$(aws_local dynamodb describe-table --table-name "imports-$ENV" \
+STREAM=$(aws_local dynamodb describe-table --table-name "csv-imports-$ENV" \
   --query 'Table.LatestStreamArn' --output text)
 if [ "$STREAM" = "None" ]; then
-  echo "La tabla imports-$ENV no tiene el stream prendido (stream_enabled en infra/storage.tf)" >&2
+  echo "La tabla csv-imports-$ENV no tiene el stream prendido (stream_enabled en infra/storage.tf)" >&2
   exit 1
 fi
 
@@ -66,9 +67,15 @@ records.sort(key=lambda r: (r["dynamodb"]["ApproximateCreationDateTime"],
 
 for r in records:
     d = r["dynamodb"]
-    old, new = status(d.get("OldImage")), status(d.get("NewImage"))
-    change = {"INSERT": new, "MODIFY": f"{old} → {new}"}.get(r["eventName"], f"{old} → (borrado)")
-    print(f'{clock(d["ApproximateCreationDateTime"])}  {r["eventName"]:<6}  {d["Keys"]["id"]["S"]}  status: {change}')
+    image = d.get("NewImage") or d.get("OldImage") or {}
+    entity = image.get("entity", {}).get("S", "?")
+    import_id = d["Keys"]["PK"]["S"].removeprefix("IMPORT#")
+    if entity == "Import":
+        old, new = status(d.get("OldImage")), status(d.get("NewImage"))
+        detail = {"INSERT": f"status: {new}", "MODIFY": f"status: {old} → {new}"}.get(r["eventName"], "borrado")
+    else:
+        detail = f'línea {image.get("line", {}).get("N", "?")}' + (" (borrada)" if r["eventName"] == "REMOVE" else "")
+    print(f'{clock(d["ApproximateCreationDateTime"])}  {r["eventName"]:<6}  {entity:<11}  {import_id}  {detail}')
 
 if not records:
     print("El stream no tiene cambios todavía: crea un import, por ejemplo con bash scripts/smoke.sh dev")

@@ -1,4 +1,4 @@
-# Archivos: uploads/<id>.csv (lo que subes) y reports/<id>.json (filas rechazadas).
+# Archivos: uploads/<id>.csv, lo que subes. Las filas rechazadas viven en la tabla de imports.
 resource "aws_s3_bucket" "files" {
   bucket        = "csv-imports-${local.environment}"
   force_destroy = true # solo local: deja hacer "terraform destroy" con archivos dentro
@@ -12,11 +12,15 @@ resource "aws_s3_bucket" "files" {
   }
 }
 
-# Un registro por import: estado y conteos.
+# Los imports, con diseño de una sola tabla: cada import es una carpeta (PK = IMPORT#<id>)
+# con su portada (SK = META) y sus filas rechazadas (SK = REJECTED#<línea>). Las claves se
+# arman en app/src/imports/table.ts. La clave de una tabla no se puede cambiar: al pasar de
+# "id" a PK y SK, Terraform la reemplaza por una nueva.
 resource "aws_dynamodb_table" "imports" {
-  name         = "imports-${local.environment}"
+  name         = "csv-imports-${local.environment}"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "id"
+  hash_key     = "PK"
+  range_key    = "SK"
 
   # Stream: DynamoDB anota cada cambio de la tabla (INSERT, MODIFY, REMOVE) y lo guarda
   # 24 horas para que alguien lo lea. NEW_AND_OLD_IMAGES: cada aviso trae el antes y el después.
@@ -24,7 +28,12 @@ resource "aws_dynamodb_table" "imports" {
   stream_view_type = "NEW_AND_OLD_IMAGES"
 
   attribute {
-    name = "id"
+    name = "PK"
+    type = "S"
+  }
+
+  attribute {
+    name = "SK"
     type = "S"
   }
 }

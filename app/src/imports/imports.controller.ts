@@ -7,6 +7,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
 } from '@nestjs/common';
 
 import { ImportsService } from './imports.service';
@@ -42,5 +43,19 @@ export class ImportsController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.imports.get(id);
+  }
+
+  @Get(':id/rejected')
+  rejected(
+    @Param('id') id: string,
+    @Query('limit') limit?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    // De 50 en 50 si no se pide otra cosa, y nunca más de 100 por página.
+    const pageSize = limit === undefined ? 50 : Number(limit);
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      throw new BadRequestException('limit debe ser un entero entre 1 y 100');
+    }
+    return this.imports.listRejected(id, pageSize, cursor);
   }
 }
