@@ -36,6 +36,14 @@ jobs:
       - name: App - empaquetar para Lambda
         run: bash app/scripts/build-lambda.sh
 
+      - name: Web - instalar, lint, pruebas y build
+        working-directory: web
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+
       # Revisar que el Terraform está bien escrito no necesita el state.
       - name: Terraform - formato y validación
         working-directory: infra
@@ -51,6 +59,14 @@ jobs:
         with:
           name: function-zip
           path: app/function.zip
+          retention-days: 7
+
+      # La web viaja igual que el zip: se construye una vez y se despliega esa misma build.
+      - name: Guardar la web para el CD
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-out
+          path: web/out
           retention-days: 7
 
   # ── CD a dev: solo en push a main, y solo si el CI pasó ─────────
@@ -85,6 +101,12 @@ jobs:
         with:
           name: function-zip
           path: app
+
+      - name: Recuperar la web del CI
+        uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: web/out
 
       - name: LocalStack - arrancar
         run: docker compose up -d --wait
@@ -141,6 +163,12 @@ jobs:
         with:
           name: function-zip
           path: app
+
+      - name: Recuperar la web del CI
+        uses: actions/download-artifact@v4
+        with:
+          name: web-out
+          path: web/out
 
       - name: LocalStack - arrancar
         run: docker compose up -d --wait

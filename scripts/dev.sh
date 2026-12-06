@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prueba tu commit actual en dev sin pasar por el PR: construye el zip, lo sube con el
-# nombre del commit, despliega dev y corre la prueba de humo. Cualquier cambio, de
+# Prueba tu commit actual en dev sin pasar por el PR: construye el zip y la web, los sube con
+# el nombre del commit, despliega dev y corre la prueba de humo. Cualquier cambio, de
 # Terraform o de código, llega a dev así. Para main y prod está el pipeline (ci-local.sh).
 #   bash scripts/dev.sh
 set -euo pipefail
@@ -18,6 +18,7 @@ VERSION=$(git rev-parse HEAD)
 
 bash scripts/state-bucket.sh # por si LocalStack se acaba de levantar, vacío
 (cd app && npm run build:lambda)
+(cd web && npm ci && npm run build)
 bash scripts/upload-artifact.sh "$VERSION"
 bash scripts/deploy.sh dev "$VERSION"
 bash scripts/smoke.sh dev
