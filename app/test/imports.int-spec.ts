@@ -249,4 +249,32 @@ describe('imports (contra LocalStack)', () => {
 
     expect(response.status).toBe(400);
   });
+
+  it('responde a la petición previa del navegador (CORS) y deja mandar Idempotency-Key', async () => {
+    const response = await fetch(`${url}/imports`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://web.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type,idempotency-key',
+      },
+    });
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-headers')).toMatch(
+      /idempotency-key/i,
+    );
+  });
+
+  it('responde 413 con CORS si el CSV pasa de 5 MB, para que el navegador pueda leer el error', async () => {
+    const response = await fetch(`${url}/imports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv', Origin: 'http://web.example' },
+      body: 'x'.repeat(5 * 1024 * 1024 + 1),
+    });
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+  });
 });
