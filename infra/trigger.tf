@@ -11,9 +11,8 @@ resource "aws_lambda_event_source_mapping" "worker" {
 }
 
 # El trigger del cartero: AWS lee el stream de la tabla imports y llama al relay con cada
-# lote de cambios, en orden. Si el relay falla, AWS reintenta el mismo lote.
-# ponytail: sin alarma propia; si el relay falla sin parar, los imports se quedan en PENDING.
-# Si importa, una alarma de Errors como la del worker (alarms.tf).
+# lote de cambios, en orden. Si el relay falla, AWS reintenta el mismo lote y salta la
+# alarma relay-errors (alarms.tf).
 resource "aws_lambda_event_source_mapping" "relay" {
   event_source_arn = aws_dynamodb_table.imports.stream_arn
   function_name    = aws_lambda_function.relay.arn

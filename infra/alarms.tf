@@ -77,3 +77,24 @@ resource "aws_cloudwatch_metric_alarm" "worker_errors" {
   alarm_actions = [aws_sns_topic.alerts.arn]
   ok_actions    = [aws_sns_topic.alerts.arn]
 }
+
+# El cartero se cae. El stream reintenta el mismo lote sin parar, y los imports nuevos
+# esperan detrás en PENDING: sin esta alarma, nada más lo delata.
+resource "aws_cloudwatch_metric_alarm" "relay_errors" {
+  alarm_name        = "relay-errors-${local.environment}"
+  alarm_description = "El cartero (relay) está fallando: los imports nuevos no llegan al worker"
+
+  namespace   = "AWS/Lambda"
+  metric_name = "Errors"
+  dimensions  = { FunctionName = aws_lambda_function.relay.function_name }
+  statistic   = "Sum"
+  period      = 60
+
+  comparison_operator = "GreaterThanThreshold"
+  threshold           = 0
+  evaluation_periods  = 1
+  treat_missing_data  = "notBreaching"
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
+}
