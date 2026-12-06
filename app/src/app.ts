@@ -1,3 +1,4 @@
+import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 
@@ -17,6 +18,16 @@ export async function createApp() {
 
   // El CSV llega como texto en el cuerpo de la petición.
   app.useBodyParser('text', { type: 'text/csv', limit: '5mb' });
+
+  // Valida los parámetros con sus DTO (imports.query.ts): convierte los tipos (limit llega
+  // como texto), descarta lo que el DTO no declara y, por campo, se queda con el primer fallo.
+  app.useGlobalPipes(
+    new ValidationPipe({
+      transform: true,
+      whitelist: true,
+      stopAtFirstError: true,
+    }),
+  );
 
   return app;
 }

@@ -93,6 +93,24 @@ export async function givenImport(
   return givenImportRecord(status, id);
 }
 
+/**
+ * Guarda un import con ese estado y esa fecha de creación, así que sale en las listas (los
+ * índices). Nunca en PENDING: el cartero lo encolaría y el worker intentaría procesarlo.
+ */
+export async function givenListedImport(
+  status: string,
+  createdAt: string,
+): Promise<string> {
+  const id = newImportId();
+  await db.send(
+    new PutCommand({
+      TableName: IMPORTS_TABLE,
+      Item: importItem(id, { status, createdAt }),
+    }),
+  );
+  return id;
+}
+
 /** Guarda filas rechazadas de un import, como las deja el worker. */
 export async function givenRejectedRows(
   id: string,

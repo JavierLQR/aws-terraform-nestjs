@@ -11,6 +11,7 @@ import {
 } from '@nestjs/common';
 
 import { ImportsService } from './imports.service';
+import { ListImportsQuery, PageQuery } from './imports.query';
 
 @Controller('imports')
 export class ImportsController {
@@ -45,17 +46,17 @@ export class ImportsController {
     return this.imports.get(id);
   }
 
+  // Los parámetros los valida el DTO (imports.query.ts), con el ValidationPipe de createApp.
+  @Get()
+  list(@Query() { status, limit = 20, cursor }: ListImportsQuery) {
+    return this.imports.listImports(status, limit, cursor);
+  }
+
   @Get(':id/rejected')
   rejected(
     @Param('id') id: string,
-    @Query('limit') limit?: string,
-    @Query('cursor') cursor?: string,
+    @Query() { limit = 50, cursor }: PageQuery,
   ) {
-    // De 50 en 50 si no se pide otra cosa, y nunca más de 100 por página.
-    const pageSize = limit === undefined ? 50 : Number(limit);
-    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
-      throw new BadRequestException('limit debe ser un entero entre 1 y 100');
-    }
-    return this.imports.listRejected(id, pageSize, cursor);
+    return this.imports.listRejected(id, limit, cursor);
   }
 }

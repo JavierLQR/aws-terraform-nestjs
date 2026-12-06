@@ -11,6 +11,9 @@ import {
 
 import { BUCKET, IDEMPOTENCY_TABLE, IMPORTS_TABLE, db, s3 } from '../aws';
 import {
+  ENTITY,
+  INDEX,
+  decodeImportsCursor,
   decodeRejectedCursor,
   encodeCursor,
   importItem,
@@ -72,6 +75,50 @@ export class ImportsService {
     );
     if (!Item) throw new NotFoundException(`No existe el import ${id}`);
     return withoutKeys(Item);
+  }
+
+  /** Imports del más nuevo al más viejo, todos o solo los de un estado, por páginas. */
+  async listImports(
+    status: string | undefined,
+    limit: number,
+    cursor?: string,
+  ) {
+    const startKey =
+      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+    if (cursor !== undefined && !startKey) {
+      throw new BadRequestException('cursor inválido para esta lista');
+    }
+
+    // Con estado, el índice by-status; sin él, by-date, donde están todos (entity = Import).
+    // Las lecturas de un índice son eventualmente consistentes: un import recién creado puede
+    // tardar un instante en salir.
+    const index =
+      status === undefined
+        ? {
+            IndexName: INDEX.byDate,
+            KeyConditionExpression: 'entity = :value',
+            ExpressionAttributeValues: { ':value': ENTITY.import },
+          }
+        : {
+            IndexName: INDEX.byStatus,
+            KeyConditionExpression: '#status = :value',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':value': status },
+          };
+    const { Items = [], LastEvaluatedKey } = await db.send(
+      new QueryCommand({
+        TableName: IMPORTS_TABLE,
+        ...index,
+        ScanIndexForward: false, // de la fecha más nueva a la más vieja
+        Limit: limit,
+        ExclusiveStartKey: startKey,
+      }),
+    );
+
+    return {
+      items: Items.map(withoutKeys),
+      nextCursor: LastEvaluatedKey ? encodeCursor(LastEvaluatedKey) : undefined,
+    };
   }
 
   /** Las filas rechazadas de un import, en orden de línea y por páginas. */

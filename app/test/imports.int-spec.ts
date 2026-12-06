@@ -13,6 +13,7 @@ import {
   getImport,
   givenImport,
   givenImportRecord,
+  givenListedImport,
   givenRejectedRows,
   takeEvent,
   trackIdempotencyKey,
@@ -21,6 +22,10 @@ import {
 } from './helpers';
 
 type ImportResponse = { id: string; status: string };
+type ImportsPage = {
+  items: { id: string; status: string; createdAt?: string }[];
+  nextCursor?: string;
+};
 type RejectedPage = {
   items: { line: number; raw: string; reason: string }[];
   nextCursor?: string;
@@ -36,6 +41,32 @@ async function waitUntilProcessed(id: string) {
   return getImport(id);
 }
 
+/**
+ * Fechas de dentro de 100 años, así estos imports son los más nuevos de su lista. Parten de
+ * la hora actual: cada ejecución es más nueva que la anterior, y si una ejecución cortada
+ * (un Ctrl-C) deja restos, la siguiente sigue saliendo por delante.
+ */
+function futureDates(count: number): string[] {
+  const start = Date.now() + 100 * 365 * 24 * 3600 * 1000;
+  return Array.from({ length: count }, (_, i) =>
+    new Date(start + i * 1000).toISOString(),
+  );
+}
+
+/** Pide la lista hasta que cumple la condición: el índice se pone al día un instante después. */
+async function listUntil(
+  url: string,
+  ready: (page: ImportsPage) => boolean,
+): Promise<ImportsPage> {
+  let page: ImportsPage = { items: [] };
+  for (let attempt = 0; attempt < 20; attempt++) {
+    page = (await (await fetch(url)).json()) as ImportsPage;
+    if (ready(page)) return page;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return page;
+}
+
 describe('imports (contra LocalStack)', () => {
   let app: INestApplication;
   let url: string;
@@ -47,8 +78,11 @@ describe('imports (contra LocalStack)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await cleanup();
+    try {
+      await app.close();
+    } finally {
+      await cleanup(); // aunque falle el cierre, no deja restos en la tabla
+    }
   });
 
   it('POST /imports guarda el archivo, y la Lambda del worker termina el import', async () => {
@@ -182,6 +216,73 @@ describe('imports (contra LocalStack)', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
+  });
+
+  it('GET /imports?status=FAILED devuelve los de ese estado, del más nuevo al más viejo, por páginas', async () => {
+    const [t1, t2, t3] = futureDates(3);
+    const oldest = await givenListedImport('FAILED', t1);
+    const middle = await givenListedImport('FAILED', t2);
+    const newest = await givenListedImport('FAILED', t3);
+
+    const page1 = await listUntil(
+      `${url}/imports?status=FAILED&limit=2`,
+      (page) => page.items[0]?.id === newest,
+    );
+    expect(page1.items.map((item) => item.id)).toEqual([newest, middle]);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+
+    const page2 = (await (
+      await fetch(
+        `${url}/imports?status=FAILED&limit=2&cursor=${page1.nextCursor}`,
+      )
+    ).json()) as ImportsPage;
+    expect(page2.items[0].id).toBe(oldest);
+
+    // Ese cursor es de la lista de FAILED: con otro estado no vale.
+    const other = await fetch(
+      `${url}/imports?status=DONE&cursor=${page1.nextCursor}`,
+    );
+    expect(other.status).toBe(400);
+  });
+
+  it('GET /imports sin status devuelve todos los estados, del más nuevo al más viejo', async () => {
+    const [t1, t2, t3] = futureDates(3);
+    const done = await givenListedImport('DONE', t1);
+    const failed = await givenListedImport('FAILED', t2);
+    const processing = await givenListedImport('PROCESSING', t3);
+    const ours = [processing, failed, done];
+
+    const page = await listUntil(`${url}/imports?limit=100`, (listed) =>
+      ours.every((id) => listed.items.some((item) => item.id === id)),
+    );
+    expect(
+      page.items.map((item) => item.id).filter((id) => ours.includes(id)),
+    ).toEqual(ours);
+  });
+
+  it.each([
+    ['un estado que no existe', 'status=RARO'],
+    ['un estado en minúsculas', 'status=failed'],
+    ['un limit fuera de rango', 'limit=0'],
+    ['un cursor inventado', 'cursor=basura'],
+  ])('GET /imports responde 400 con %s', async (_caso, query) => {
+    const response = await fetch(`${url}/imports?${query}`);
+
+    expect(response.status).toBe(400);
+  });
+
+  it('GET /imports responde 400 con todos los fallos a la vez, no solo el primero', async () => {
+    const response = await fetch(`${url}/imports?status=RARO&limit=0`);
+    const body = (await response.json()) as { message: unknown };
+
+    expect(response.status).toBe(400);
+    expect(body.message).toHaveLength(2);
+    expect(body.message).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/status/) as string,
+        expect.stringMatching(/limit/) as string,
+      ]),
+    );
   });
 
   it('GET /imports/:id/rejected devuelve las filas rechazadas, de 2 en 2 con un cursor', async () => {

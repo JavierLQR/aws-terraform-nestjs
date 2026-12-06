@@ -46,6 +46,18 @@ export function withoutKeys(
 export const encodeCursor = (key: Record<string, unknown>): string =>
   Buffer.from(JSON.stringify(key)).toString('base64url');
 
+/** El cursor tal como llegó, ya decodificado, o undefined si ni siquiera es JSON en base64. */
+function parseCursor(cursor: string): Record<string, unknown> | undefined {
+  try {
+    return JSON.parse(Buffer.from(cursor, 'base64url').toString()) as Record<
+      string,
+      unknown
+    >;
+  } catch {
+    return undefined; // un cursor inventado o cortado
+  }
+}
+
 /**
  * Desde dónde seguir leyendo las filas rechazadas de ese import. undefined si el cursor no
  * es uno de los nuestros: así nadie lo usa para leer la carpeta de otro import.
@@ -54,19 +66,44 @@ export function decodeRejectedCursor(
   cursor: string,
   id: string,
 ): { PK: string; SK: string } | undefined {
-  try {
-    const key = JSON.parse(
-      Buffer.from(cursor, 'base64url').toString(),
-    ) as Record<string, unknown>;
-    if (
-      key.PK === importKey(id).PK &&
-      typeof key.SK === 'string' &&
-      key.SK.startsWith('REJECTED#')
-    ) {
-      return { PK: key.PK, SK: key.SK };
-    }
-  } catch {
-    // No era JSON: un cursor inventado o cortado.
+  const key = parseCursor(cursor);
+  if (
+    key?.PK === importKey(id).PK &&
+    typeof key.SK === 'string' &&
+    key.SK.startsWith('REJECTED#')
+  ) {
+    return { PK: key.PK, SK: key.SK };
   }
   return undefined;
+}
+
+/** Los índices para listar imports del más nuevo al más viejo (GET /imports). */
+export const INDEX = { byStatus: 'by-status', byDate: 'by-date' } as const;
+
+export const IMPORT_STATUSES = ['PENDING', 'PROCESSING', 'DONE', 'FAILED'];
+
+/**
+ * Desde dónde seguir una lista de imports. undefined si el cursor no es de esa misma lista:
+ * el de "Todos" no vale para un estado, ni el de un estado para otro.
+ */
+export function decodeImportsCursor(
+  cursor: string,
+  status?: string,
+): Record<string, string> | undefined {
+  const key = parseCursor(cursor);
+  if (
+    typeof key?.PK !== 'string' ||
+    !key.PK.startsWith('IMPORT#') ||
+    key.SK !== 'META' ||
+    typeof key.createdAt !== 'string'
+  ) {
+    return undefined;
+  }
+  const base = { PK: key.PK, SK: key.SK, createdAt: key.createdAt };
+  if (status === undefined) {
+    return key.entity === ENTITY.import
+      ? { ...base, entity: ENTITY.import }
+      : undefined;
+  }
+  return key.status === status ? { ...base, status } : undefined;
 }
