@@ -48,3 +48,21 @@ resource "aws_lambda_function" "worker" {
     variables = local.app_env
   }
 }
+
+# El cartero: lo llama el stream de la tabla imports (trigger.tf). Encola cada import nuevo
+# y publica el evento de cada uno que termina.
+resource "aws_lambda_function" "relay" {
+  function_name = "imports-relay-${local.environment}"
+  role          = aws_iam_role.relay.arn
+  runtime       = "nodejs24.x"
+  handler       = "dist/lambda.relay" # mismo zip, tercera función
+  timeout       = 30
+  memory_size   = 512
+
+  s3_bucket = local.artifacts_bucket
+  s3_key    = "${var.app_version}.zip"
+
+  environment {
+    variables = local.app_env
+  }
+}

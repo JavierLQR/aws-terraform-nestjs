@@ -28,7 +28,8 @@ resource "aws_iam_role_policy_attachment" "api_logs" {
   policy_arn = local.lambda_logs_policy
 }
 
-# Lo que la API puede tocar: subir a uploads/, crear y leer imports, y encolar.
+# Lo que la API puede tocar: subir a uploads/, crear y leer imports, y guardar claves de
+# idempotencia. No encola: eso lo hace el relay al ver cada import nuevo en el stream.
 resource "aws_iam_role_policy" "api" {
   name = "imports-api-${local.environment}"
   role = aws_iam_role.api.id
@@ -45,11 +46,6 @@ resource "aws_iam_role_policy" "api" {
         Effect   = "Allow"
         Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
         Resource = aws_dynamodb_table.imports.arn
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["sqs:SendMessage"]
-        Resource = aws_sqs_queue.imports.arn
       },
       {
         Effect   = "Allow"
@@ -103,6 +99,41 @@ resource "aws_iam_role_policy" "worker" {
       {
         Effect   = "Allow"
         Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"]
+        Resource = aws_sqs_queue.imports.arn
+      },
+    ]
+  })
+}
+
+# ── Rol del relay (el cartero) ─────────────────────────────────
+resource "aws_iam_role" "relay" {
+  name               = "imports-relay-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "relay_logs" {
+  role       = aws_iam_role.relay.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el relay puede tocar: leer el stream de la tabla imports, encolar y publicar los
+# eventos de negocio.
+resource "aws_iam_role_policy" "relay" {
+  name = "imports-relay-${local.environment}"
+  role = aws_iam_role.relay.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        # Lo que necesita el trigger para leer el stream en nombre del relay.
+        Effect   = "Allow"
+        Action   = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator", "dynamodb:ListStreams"]
+        Resource = "${aws_dynamodb_table.imports.arn}/stream/*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
         Resource = aws_sqs_queue.imports.arn
       },
       {

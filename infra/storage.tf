@@ -18,6 +18,11 @@ resource "aws_dynamodb_table" "imports" {
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "id"
 
+  # Stream: DynamoDB anota cada cambio de la tabla (INSERT, MODIFY, REMOVE) y lo guarda
+  # 24 horas para que alguien lo lea. NEW_AND_OLD_IMAGES: cada aviso trae el antes y el después.
+  stream_enabled   = true
+  stream_view_type = "NEW_AND_OLD_IMAGES"
+
   attribute {
     name = "id"
     type = "S"

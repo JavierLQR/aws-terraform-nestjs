@@ -1,5 +1,5 @@
 // Utilidades para los tests de integración (los que hablan con LocalStack).
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import {
@@ -46,21 +46,31 @@ export function uniqueSku(): string {
   return sku;
 }
 
-/** Crea solo el registro del import, en PENDING. */
-export async function givenImportRecord(): Promise<string> {
-  const id = newImportId();
+/**
+ * Crea solo el registro del import. Por defecto en PROCESSING, "ya tomado": así el relay
+ * no lo encola y el test decide qué hacer con él. En PENDING, el sistema desplegado lo
+ * procesa solo, como uno que llega por la API.
+ */
+export async function givenImportRecord(
+  status = 'PROCESSING',
+  id = newImportId(),
+): Promise<string> {
   await db.send(
     new PutCommand({
       TableName: IMPORTS_TABLE,
-      Item: { id, status: 'PENDING' },
+      Item: { id, status },
     }),
   );
   return id;
 }
 
-/** Deja un import listo para procesar: el archivo en S3 y su registro en PENDING. */
-export async function givenImport(csv: string): Promise<string> {
-  const id = await givenImportRecord();
+/** Deja un import listo para procesar: el archivo en S3 y su registro (ver givenImportRecord). */
+export async function givenImport(
+  csv: string,
+  status?: string,
+): Promise<string> {
+  const id = newImportId();
+  // Primero el archivo, como hace la API: el registro es lo que pone en marcha el proceso.
   await s3.send(
     new PutObjectCommand({
       Bucket: BUCKET,
@@ -68,27 +78,7 @@ export async function givenImport(csv: string): Promise<string> {
       Body: csv,
     }),
   );
-  return id;
-}
-
-/** Guarda una Idempotency-Key que apunta a ese import, como la deja un POST con ese archivo. */
-export async function givenIdempotencyKey(
-  importId: string,
-  csv: string,
-): Promise<string> {
-  const idempotencyKey = randomUUID();
-  trackIdempotencyKey(idempotencyKey);
-  await db.send(
-    new PutCommand({
-      TableName: IDEMPOTENCY_TABLE,
-      Item: {
-        idempotencyKey,
-        importId,
-        bodyHash: createHash('sha256').update(csv).digest('hex'),
-      },
-    }),
-  );
-  return idempotencyKey;
+  return givenImportRecord(status, id);
 }
 
 export async function getImport(id: string) {

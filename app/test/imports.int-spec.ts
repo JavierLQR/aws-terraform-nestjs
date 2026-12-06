@@ -2,14 +2,14 @@
 // Se corren con: npm run test:int
 import { randomUUID } from 'node:crypto';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
+import { PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { INestApplication } from '@nestjs/common';
 
 import { createApp } from '../src/app';
-import { BUCKET, s3 } from '../src/aws';
+import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
 import {
   cleanup,
   getImport,
-  givenIdempotencyKey,
   givenImport,
   givenImportRecord,
   takeEvent,
@@ -101,20 +101,35 @@ describe('imports (contra LocalStack)', () => {
     expect(((await retry.json()) as ImportResponse).id).toBe(first.id);
   });
 
-  it('si el POST anterior murió antes de encolar, el reintento con la misma clave lo encola', async () => {
-    // Lo que dejó ese POST: el archivo, el import en PENDING y la clave, pero ningún mensaje.
-    const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`;
-    const id = await givenImport(csv);
-    const key = await givenIdempotencyKey(id, csv);
+  it('un import guardado en la tabla llega al worker sin que nadie lo encole', async () => {
+    // Como si la API lo hubiera guardado y muerto justo después: nadie tocó la cola.
+    const id = await givenImport(
+      `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+      'PENDING',
+    );
 
-    const retry = await fetch(`${url}/imports`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
-      body: csv,
+    // El stream anotó el INSERT y el relay lo encoló: el worker lo termina.
+    expect(await waitUntilProcessed(id)).toMatchObject({
+      status: 'DONE',
+      imported: 1,
     });
+  });
 
-    expect(await retry.json()).toEqual({ id, status: 'PENDING' });
-    expect(await waitUntilProcessed(id)).toMatchObject({ status: 'DONE' });
+  it('un import que pasa a DONE avisa al usuario aunque el worker no publique nada', async () => {
+    // Como si el worker hubiera guardado DONE y muerto justo después: nadie publicó nada.
+    const id = await givenImportRecord();
+    await db.send(
+      new PutCommand({
+        TableName: IMPORTS_TABLE,
+        Item: { id, status: 'DONE', total: 1, imported: 1, rejected: 0 },
+      }),
+    );
+
+    // El stream anotó el cambio a DONE y el relay publicó el evento.
+    expect(await takeEvent('user', id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+      detail: { importId: id, total: 1, imported: 1, rejected: 0 },
+    });
   });
 
   it('la misma Idempotency-Key con otro archivo responde 422', async () => {
@@ -155,7 +170,7 @@ describe('imports (contra LocalStack)', () => {
     const response = await fetch(`${url}/imports/${id}`);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ id, status: 'PENDING' });
+    expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
   });
 
   it('GET /imports/:id responde 404 si ese import no existe', async () => {
