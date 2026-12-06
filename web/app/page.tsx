@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import {
   createImport,
@@ -11,6 +12,8 @@ import {
   type ImportView,
   type RejectedRow,
 } from "@/lib/api";
+
+import { ImportsList } from "./imports-list";
 
 // Filas rechazadas por página: pocas a propósito, para que se vea el "Cargar más".
 const PAGE_SIZE = 5;
@@ -23,6 +26,9 @@ export default function Home() {
   const [rows, setRows] = useState<RejectedRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
   const [error, setError] = useState<string>();
+  // Sube cada vez que termina un import: la lista de últimos imports se vuelve a cargar.
+  const [refreshKey, setRefreshKey] = useState(0);
+  const detail = useRef<HTMLElement>(null);
 
   // La URL de la API sale de config.json, que Terraform deja junto a la web.
   useEffect(() => {
@@ -62,8 +68,23 @@ export default function Home() {
       const created = await createImport(api, await csvFile.text(), newIdempotencyKey());
       setCurrent(created);
       const finished = await waitUntilFinished(api, created.id, { onUpdate: setCurrent });
+      setRefreshKey((key) => key + 1);
       if (finished.rejected) await loadRejected(api, finished.id);
     });
+  }
+
+  /** Un import elegido en la lista: se muestra como el actual, con sus rechazadas. */
+  function selectImport(api: string, item: ImportView) {
+    // flushSync pinta el detalle en el acto, para poder llevarlo a la vista y darle el foco:
+    // está encima de la lista, y sin esto el clic en una fila de abajo parecería no hacer nada.
+    flushSync(() => {
+      setCurrent(item);
+      setRows([]);
+      setNextCursor(undefined);
+    });
+    detail.current?.scrollIntoView({ block: "start" });
+    detail.current?.focus({ preventScroll: true });
+    if (item.rejected) void run(() => loadRejected(api, item.id));
   }
 
   return (
@@ -98,7 +119,7 @@ export default function Home() {
       )}
 
       {current && (
-        <section aria-live="polite">
+        <section ref={detail} tabIndex={-1} aria-live="polite">
           <p>
             Import <code>{current.id}</code>{" "}
             <span className={`status status-${current.status.toLowerCase()}`}>
@@ -148,6 +169,15 @@ export default function Home() {
             </button>
           )}
         </section>
+      )}
+
+      {apiUrl && (
+        <ImportsList
+          apiUrl={apiUrl}
+          refreshKey={refreshKey}
+          disabled={busy}
+          onSelect={(item) => selectImport(apiUrl, item)}
+        />
       )}
     </main>
   );

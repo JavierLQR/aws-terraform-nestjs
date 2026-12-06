@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   createImport,
+  listImports,
   listRejected,
   loadConfig,
   newIdempotencyKey,
@@ -132,4 +133,26 @@ test("createImport rechaza un CSV de más de 5 MB sin llamar a la API", async ()
     /5 MB/,
   );
   assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("listImports pide la página del estado con limit y cursor", async () => {
+  const page = { items: [{ id: "abc", status: "FAILED" }], nextCursor: "c2" };
+  const fetchMock = fakeFetch(json(page));
+
+  assert.deepEqual(
+    await listImports("http://api", { status: "FAILED", limit: 20, cursor: "c1" }),
+    page,
+  );
+  assert.equal(
+    fetchMock.mock.calls[0].arguments[0],
+    "http://api/imports?status=FAILED&limit=20&cursor=c1",
+  );
+});
+
+test("listImports sin estado pide todos", async () => {
+  const fetchMock = fakeFetch(json({ items: [] }));
+
+  await listImports("http://api", { limit: 20 });
+
+  assert.equal(fetchMock.mock.calls[0].arguments[0], "http://api/imports?limit=20");
 });

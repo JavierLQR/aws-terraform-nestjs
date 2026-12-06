@@ -10,7 +10,10 @@ export type ImportView = {
   imported?: number;
   rejected?: number;
   error?: string;
+  createdAt?: string;
 };
+
+export type ImportPage = { items: ImportView[]; nextCursor?: string };
 
 export type RejectedRow = { line: number; raw: string; reason: string };
 export type RejectedPage = { items: RejectedRow[]; nextCursor?: string };
@@ -102,6 +105,22 @@ export async function waitUntilFinished(
     }
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
+}
+
+/**
+ * Una página de imports, del más nuevo al más viejo: todos, o solo los de un estado. Para la
+ * siguiente, se pasa el nextCursor de esta (y el mismo estado: el cursor es de esa lista).
+ */
+export function listImports(
+  apiUrl: string,
+  { status, limit, cursor }: { status?: ImportStatus; limit?: number; cursor?: string } = {},
+): Promise<ImportPage> {
+  const query = new URLSearchParams();
+  if (status !== undefined) query.set("status", status);
+  if (limit !== undefined) query.set("limit", String(limit));
+  if (cursor !== undefined) query.set("cursor", cursor);
+  const qs = query.toString();
+  return request<ImportPage>(`${apiUrl}/imports${qs ? `?${qs}` : ""}`);
 }
 
 /** Una página de filas rechazadas. Para la siguiente, se pasa el nextCursor de esta. */

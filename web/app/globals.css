@@ -89,3 +89,18 @@ code {
   font-family: ui-monospace, monospace;
   font-size: 0.9em;
 }
+
+select {
+  font: inherit;
+}
+
+/* Un botón que parece enlace: el id de cada import en la lista. */
+button.link {
+  padding: 0;
+  border: none;
+  text-decoration: underline;
+}
+
+section + section {
+  margin-top: 2rem;
+}
