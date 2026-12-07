@@ -1,0 +1,183 @@
+// El contrato ImportsStore con ElectroDB. Se describen las entidades por sus patrones de acceso
+// (indexes) y ElectroDB arma las claves solo. Por defecto usaría su propio formato de claves
+// ($servicio#entidad_1#id_...), en minúsculas, y marcaría cada item como suyo; aquí se ajusta a
+// una tabla que ya existe, como explica su receta "use ElectroDB with existing table":
+// - template + casing 'none': las claves de siempre (IMPORT#<id>, META, REJECTED#000003);
+// - atributos como índices: status, entity y createdAt son a la vez campos de los GSI;
+// - ignoreOwnership: lee también los items que no escribió ElectroDB.
+import { Entity } from 'electrodb';
+
+import { IMPORTS_TABLE, db } from '../../src/aws';
+import {
+  type ImportsStore,
+  ImportNotFoundError,
+  InvalidCursorError,
+} from '../../src/imports/imports.store';
+import {
+  ENTITY,
+  INDEX,
+  decodeImportsCursor,
+  decodeRejectedCursor,
+  encodeCursor,
+} from '../../src/imports/table';
+
+const config = { table: IMPORTS_TABLE, client: db, ignoreOwnership: true };
+
+const ImportEntity = new Entity(
+  {
+    model: { entity: ENTITY.import, version: '1', service: 'csv-imports' },
+    attributes: {
+      id: { type: 'string', required: true },
+      status: { type: 'string', required: true },
+      createdAt: { type: 'string' },
+      total: { type: 'number' },
+      imported: { type: 'number' },
+      rejected: { type: 'number' },
+      error: { type: 'string' },
+      // La partición del índice by-date: todos los imports llevan entity = Import.
+      entity: {
+        type: 'string',
+        default: ENTITY.import,
+        readOnly: true,
+        hidden: true,
+      },
+    },
+    indexes: {
+      byId: {
+        pk: {
+          field: 'PK',
+          composite: ['id'],
+          template: 'IMPORT#${id}',
+          casing: 'none',
+        },
+        sk: { field: 'SK', composite: [], template: 'META', casing: 'none' },
+      },
+      byStatus: {
+        index: INDEX.byStatus,
+        pk: { field: 'status', composite: ['status'], casing: 'none' },
+        sk: { field: 'createdAt', composite: ['createdAt'], casing: 'none' },
+      },
+      byDate: {
+        index: INDEX.byDate,
+        pk: { field: 'entity', composite: ['entity'], casing: 'none' },
+        sk: { field: 'createdAt', composite: ['createdAt'], casing: 'none' },
+      },
+    },
+  },
+  config,
+);
+
+const RejectedRowEntity = new Entity(
+  {
+    model: { entity: ENTITY.rejectedRow, version: '1', service: 'csv-imports' },
+    attributes: {
+      importId: { type: 'string', required: true },
+      // padding: la línea va con ceros delante dentro de la SK, para que se ordene bien.
+      line: {
+        type: 'number',
+        required: true,
+        padding: { length: 6, char: '0' },
+      },
+      raw: { type: 'string', required: true },
+      reason: { type: 'string', required: true },
+      entity: {
+        type: 'string',
+        default: ENTITY.rejectedRow,
+        readOnly: true,
+        hidden: true,
+      },
+    },
+    indexes: {
+      byImport: {
+        pk: {
+          field: 'PK',
+          composite: ['importId'],
+          template: 'IMPORT#${importId}',
+          casing: 'none',
+        },
+        sk: {
+          field: 'SK',
+          composite: ['line'],
+          template: 'REJECTED#${line}',
+          casing: 'none',
+        },
+      },
+    },
+  },
+  config,
+);
+
+export const electroStore: ImportsStore = {
+  async create({ id, status, createdAt }) {
+    // create = put solo si no existe (attribute_not_exists en PK y SK). Con 'all_old', si ya
+    // existía no lanza error: devuelve rejected y lo que había, ya convertido.
+    const result = await ImportEntity.create({ id, status, createdAt }).go({
+      returnOnConditionCheckFailure: 'all_old',
+    });
+    if (!result.rejected) return { created: true };
+    return { created: false, status: result.data?.status as string };
+  },
+
+  async get(id) {
+    const { data } = await ImportEntity.get({ id }).go();
+    return data ?? undefined;
+  },
+
+  async list({ status, limit, cursor }) {
+    // El cursor de ElectroDB es el mismo que el nuestro (LastEvaluatedKey en base64), pero
+    // no lo valida: se valida aquí y se le pasa solo la clave ya comprobada.
+    const startKey =
+      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+    if (cursor !== undefined && !startKey) throw new InvalidCursorError();
+    const options = {
+      order: 'desc',
+      limit,
+      cursor: startKey && encodeCursor(startKey),
+    } as const;
+    const { data, cursor: next } =
+      status === undefined
+        ? await ImportEntity.query.byDate({ entity: ENTITY.import }).go(options)
+        : await ImportEntity.query.byStatus({ status }).go(options);
+    return { items: data, nextCursor: next ?? undefined };
+  },
+
+  async claim(id) {
+    // patch = update solo si existe (attribute_exists), más nuestra condición.
+    const result = await ImportEntity.patch({ id })
+      .set({ status: 'PROCESSING' })
+      .where(
+        ({ status }, { eq }) =>
+          `${eq(status, 'PENDING')} OR ${eq(status, 'PROCESSING')}`,
+      )
+      .go({ returnOnConditionCheckFailure: 'all_old' });
+    if (!result.rejected) return true;
+    // Lo que había distingue "no existe" (null) de "ya terminó".
+    if (!result.data) throw new ImportNotFoundError(id);
+    return false;
+  },
+
+  async update(id, fields) {
+    // Con true, una condición que falla no lanza error: solo marca rejected.
+    const result = await ImportEntity.patch({ id })
+      .set(fields)
+      .go({ returnOnConditionCheckFailure: true });
+    if (result.rejected) throw new ImportNotFoundError(id);
+  },
+
+  async addRejectedRow(id, row) {
+    await RejectedRowEntity.put({ importId: id, ...row }).go();
+  },
+
+  async listRejected(id, { limit, cursor }) {
+    const startKey =
+      cursor === undefined ? undefined : decodeRejectedCursor(cursor, id);
+    if (cursor !== undefined && !startKey) throw new InvalidCursorError();
+    const { data, cursor: next } = await RejectedRowEntity.query
+      .byImport({ importId: id })
+      .go({ limit, cursor: startKey && encodeCursor(startKey) });
+    return {
+      items: data.map(({ line, raw, reason }) => ({ line, raw, reason })),
+      nextCursor: next ?? undefined,
+    };
+  },
+};

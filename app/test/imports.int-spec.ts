@@ -10,6 +10,7 @@ import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
 import { importItem } from '../src/imports/table';
 import {
   cleanup,
+  futureDates,
   getImport,
   givenImport,
   givenImportRecord,
@@ -39,18 +40,6 @@ async function waitUntilProcessed(id: string) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return getImport(id);
-}
-
-/**
- * Fechas de dentro de 100 años, así estos imports son los más nuevos de su lista. Parten de
- * la hora actual: cada ejecución es más nueva que la anterior, y si una ejecución cortada
- * (un Ctrl-C) deja restos, la siguiente sigue saliendo por delante.
- */
-function futureDates(count: number): string[] {
-  const start = Date.now() + 100 * 365 * 24 * 3600 * 1000;
-  return Array.from({ length: count }, (_, i) =>
-    new Date(start + i * 1000).toISOString(),
-  );
 }
 
 /** Pide la lista hasta que cumple la condición: el índice se pone al día un instante después. */

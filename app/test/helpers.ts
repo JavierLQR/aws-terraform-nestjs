@@ -126,6 +126,32 @@ export async function givenRejectedRows(
   }
 }
 
+// La primera fecha que futureDates aún no ha dado en este archivo de pruebas.
+let nextDate = 0;
+
+/**
+ * Fechas de dentro de 100 años, así estos imports son los más nuevos de su lista. Parten de
+ * la hora actual: cada ejecución es más nueva que la anterior, y si una ejecución cortada
+ * (un Ctrl-C) deja restos, la siguiente sigue saliendo por delante. Además, nunca repite ni
+ * retrocede: cada llamada empieza después de la última fecha que dio, así los imports de una
+ * prueba no se intercalan con los de la anterior aunque vayan muy seguidas.
+ */
+export function futureDates(count: number): string[] {
+  const start = Math.max(Date.now() + 100 * 365 * 24 * 3600 * 1000, nextDate);
+  nextDate = start + count * 1000;
+  return Array.from({ length: count }, (_, i) =>
+    new Date(start + i * 1000).toISOString(),
+  );
+}
+
+/** Un item tal cual está en la tabla de imports, con sus claves: para mirar su forma. */
+export async function getItem(key: { PK: string; SK: string }) {
+  const { Item } = await db.send(
+    new GetCommand({ TableName: IMPORTS_TABLE, Key: key }),
+  );
+  return Item;
+}
+
 export async function getImport(id: string) {
   const { Item } = await db.send(
     new GetCommand({ TableName: IMPORTS_TABLE, Key: importKey(id) }),

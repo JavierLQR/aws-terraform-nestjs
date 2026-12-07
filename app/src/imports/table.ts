@@ -83,6 +83,29 @@ export const INDEX = { byStatus: 'by-status', byDate: 'by-date' } as const;
 export const IMPORT_STATUSES = ['PENDING', 'PROCESSING', 'DONE', 'FAILED'];
 
 /**
+ * La consulta de una lista de imports: con estado, el índice by-status; sin él, by-date, donde
+ * están todos (entity = Import). Las lecturas de un índice son eventualmente consistentes: un
+ * import recién creado puede tardar un instante en salir.
+ */
+export function importsQuery(status?: string) {
+  return status === undefined
+    ? {
+        index: INDEX.byDate,
+        partition: ['entity', ENTITY.import] as [string, string],
+      }
+    : {
+        index: INDEX.byStatus,
+        partition: ['status', status] as [string, string],
+      };
+}
+
+/** La consulta de las filas rechazadas: la carpeta del import (PK) y sus hojas REJECTED#. */
+export const rejectedRowsQuery = (id: string) => ({
+  partition: ['PK', importKey(id).PK] as [string, string],
+  sortBeginsWith: ['SK', 'REJECTED#'] as [string, string],
+});
+
+/**
  * Desde dónde seguir una lista de imports. undefined si el cursor no es de esa misma lista:
  * el de "Todos" no vale para un estado, ni el de un estado para otro.
  */
