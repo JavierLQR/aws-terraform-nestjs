@@ -22,7 +22,7 @@ export class ImportsService {
    * Crea un import. Con Idempotency-Key, un reintento devuelve el mismo import en vez de
    * crear otro: repite estos mismos pasos, y todos se pueden repetir sin hacer daño.
    */
-  async create(csv: string, idempotencyKey?: string) {
+  async create(csv: string, clientId: string, idempotencyKey?: string) {
     const id = idempotencyKey
       ? await this.reserveKey(idempotencyKey, csv)
       : randomUUID();
@@ -43,6 +43,7 @@ export class ImportsService {
       id,
       status: 'PENDING',
       createdAt: new Date().toISOString(),
+      clientId,
     });
     return { id, status: result.created ? 'PENDING' : result.status };
   }

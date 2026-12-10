@@ -5,9 +5,23 @@
 // Los ceros importan: la SK se ordena como texto, y sin ellos la línea 12 iría antes que la 5.
 
 /** El atributo entity de cada item dice de qué tipo es. */
-export const ENTITY = { import: 'Import', rejectedRow: 'RejectedRow' } as const;
+export const ENTITY = {
+  import: 'Import',
+  rejectedRow: 'RejectedRow',
+  apiKey: 'ApiKey',
+} as const;
 
 export type RejectedRow = { line: number; raw: string; reason: string };
+
+/**
+ * La clave de API de un cliente, guardada por su huella (SHA-256): la clave entera no se guarda
+ * nunca, como una contraseña. Ver auth/api-keys.ts.
+ *   ApiKey  PK = APIKEY#<huella>  SK = META
+ */
+export const apiKeyKey = (hash: string) => ({
+  PK: `APIKEY#${hash}`,
+  SK: 'META',
+});
 
 export const importKey = (id: string) => ({ PK: `IMPORT#${id}`, SK: 'META' });
 

@@ -209,3 +209,29 @@ resource "aws_iam_role_policy" "webhook_client" {
     ]
   })
 }
+
+# ── Rol del autorizador ────────────────────────────────────────
+resource "aws_iam_role" "authorizer" {
+  name               = "imports-authorizer-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "authorizer_logs" {
+  role       = aws_iam_role.authorizer.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el autorizador puede tocar: leer la huella de una clave en la tabla imports.
+resource "aws_iam_role_policy" "authorizer" {
+  name = "imports-authorizer-${local.environment}"
+  role = aws_iam_role.authorizer.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem"]
+      Resource = aws_dynamodb_table.imports.arn
+    }]
+  })
+}

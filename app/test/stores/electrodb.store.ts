@@ -34,6 +34,7 @@ const ImportEntity = new Entity(
       imported: { type: 'number' },
       rejected: { type: 'number' },
       error: { type: 'string' },
+      clientId: { type: 'string' },
       // La partición del índice by-date: todos los imports llevan entity = Import.
       entity: {
         type: 'string',
@@ -108,10 +109,15 @@ const RejectedRowEntity = new Entity(
 );
 
 export const electroStore: ImportsStore = {
-  async create({ id, status, createdAt }) {
+  async create({ id, status, createdAt, clientId }) {
     // create = put solo si no existe (attribute_not_exists en PK y SK). Con 'all_old', si ya
     // existía no lanza error: devuelve rejected y lo que había, ya convertido.
-    const result = await ImportEntity.create({ id, status, createdAt }).go({
+    const result = await ImportEntity.create({
+      id,
+      status,
+      createdAt,
+      clientId,
+    }).go({
       returnOnConditionCheckFailure: 'all_old',
     });
     if (!result.rejected) return { created: true };

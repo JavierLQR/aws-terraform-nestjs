@@ -24,6 +24,8 @@ export type ImportRecord = {
   imported?: number;
   rejected?: number;
   error?: string;
+  /** El cliente de API que lo subió (auth/api-keys.ts). */
+  clientId?: string;
 };
 
 export type Page<T> = { items: T[]; nextCursor?: string };
@@ -34,6 +36,7 @@ export type ImportsStore = {
     id: string;
     status: string;
     createdAt: string;
+    clientId?: string;
   }): Promise<{ created: true } | { created: false; status: string }>;
   /** El import sin sus claves internas, o undefined si no existe. */
   get(id: string): Promise<ImportRecord | undefined>;
@@ -84,6 +87,7 @@ const IMPORT_FIELDS = [
   'imported',
   'rejected',
   'error',
+  'clientId',
 ] as const;
 
 const toImportRecord = (item: Item) =>
@@ -108,9 +112,10 @@ const toPage = <T>(
 });
 
 export const importsStore: ImportsStore = {
-  async create({ id, status, createdAt }) {
+  async create({ id, status, createdAt, clientId }) {
+    // Sin cliente, el campo no se guarda: DynamoDB no acepta valores undefined.
     const existing = await imports.putNew(
-      importItem(id, { status, createdAt }),
+      importItem(id, { status, createdAt, ...(clientId && { clientId }) }),
     );
     return existing
       ? { created: false, status: existing.status as string }

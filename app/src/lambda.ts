@@ -1,7 +1,7 @@
 // Las entradas para AWS Lambda. Lambda no levanta un servidor: llama a una de estas funciones
 // por cada petición (api), por cada lote de mensajes de la cola (worker), por cada lote de
-// cambios de la tabla imports (relay) o por cada aviso para el cliente (webhookSender, y
-// webhookClient, el cliente de prueba).
+// cambios de la tabla imports (relay), por cada aviso para el cliente (webhookSender, y
+// webhookClient, el cliente de prueba) o para decidir si una petición pasa (apiKeyAuthorizer).
 import type { RequestListener } from 'node:http';
 import serverlessExpress from '@codegenie/serverless-express';
 import type {
@@ -92,3 +92,7 @@ export { relay } from './imports/relay';
 // El mensajero entrega cada aviso al cliente; el cliente de prueba hace de cliente en LocalStack.
 export { webhookSender } from './webhooks/sender';
 export { webhookClient } from './webhooks/client';
+
+// ── Lambda del autorizador ─────────────────────────────────────
+// API Gateway la llama antes que a la API, con la clave del cliente (x-api-key).
+export { apiKeyAuthorizer } from './auth/authorizer';

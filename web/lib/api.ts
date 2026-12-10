@@ -33,15 +33,31 @@ export async function loadConfig(): Promise<{ apiUrl: string }> {
   return { apiUrl: config.apiUrl };
 }
 
-/** Pide JSON a la API. Si responde con error, lanza un Error con el mensaje de la API. */
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+/** Dónde está la API y con qué clave de cliente se la llama (la que pega el usuario). */
+export type Api = { url: string; key: string };
+
+// Lo que responde la propia puerta (API Gateway), antes de llegar a la app: en inglés y sin
+// explicar nada. Se traduce a algo que diga qué hacer.
+const GATEWAY_ERRORS: Record<number, string> = {
+  403: "La clave de API no es válida o ya no existe (403): revisa la clave",
+  429: "Demasiadas peticiones con esta clave (429): espera un momento y vuelve a intentarlo",
+};
+
+/**
+ * Pide JSON a la API, con la clave del cliente en x-api-key. Si responde con error, lanza un
+ * Error con el mensaje de la API.
+ */
+async function request<T>(api: Api, path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(`${api.url}${path}`, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string>), "x-api-key": api.key },
+  });
   const body = (await response.json().catch(() => undefined)) as
     | { message?: string | string[] }
     | undefined;
   if (!response.ok) {
     const message = Array.isArray(body?.message) ? body.message.join(", ") : body?.message;
-    throw new Error(message ?? `Error ${response.status}`);
+    throw new Error(GATEWAY_ERRORS[response.status] ?? message ?? `Error ${response.status}`);
   }
   return body as T;
 }
@@ -61,22 +77,22 @@ const MAX_CSV_BYTES = 5 * 1024 * 1024;
 
 /** Sube un CSV. La Idempotency-Key hace que un reintento devuelva el mismo import. */
 export async function createImport(
-  apiUrl: string,
+  api: Api,
   csv: string,
   idempotencyKey: string,
 ): Promise<ImportView> {
   if (new TextEncoder().encode(csv).length > MAX_CSV_BYTES) {
     throw new Error("El archivo pasa de 5 MB, que es lo máximo que acepta la API");
   }
-  return request<ImportView>(`${apiUrl}/imports`, {
+  return request<ImportView>(api, "/imports", {
     method: "POST",
     headers: { "Content-Type": "text/csv", "Idempotency-Key": idempotencyKey },
     body: csv,
   });
 }
 
-export function getImport(apiUrl: string, id: string): Promise<ImportView> {
-  return request<ImportView>(`${apiUrl}/imports/${encodeURIComponent(id)}`);
+export function getImport(api: Api, id: string): Promise<ImportView> {
+  return request<ImportView>(api, `/imports/${encodeURIComponent(id)}`);
 }
 
 /**
@@ -85,7 +101,7 @@ export function getImport(apiUrl: string, id: string): Promise<ImportView> {
  * por ejemplo si el cartero está caído.
  */
 export async function waitUntilFinished(
-  apiUrl: string,
+  api: Api,
   id: string,
   {
     onUpdate,
@@ -95,7 +111,7 @@ export async function waitUntilFinished(
 ): Promise<ImportView> {
   const giveUpAt = Date.now() + timeoutMs;
   for (;;) {
-    const item = await getImport(apiUrl, id);
+    const item = await getImport(api, id);
     onUpdate(item);
     if (item.status === "DONE" || item.status === "FAILED") return item;
     if (Date.now() >= giveUpAt) {
@@ -112,7 +128,7 @@ export async function waitUntilFinished(
  * siguiente, se pasa el nextCursor de esta (y el mismo estado: el cursor es de esa lista).
  */
 export function listImports(
-  apiUrl: string,
+  api: Api,
   { status, limit, cursor }: { status?: ImportStatus; limit?: number; cursor?: string } = {},
 ): Promise<ImportPage> {
   const query = new URLSearchParams();
@@ -120,12 +136,12 @@ export function listImports(
   if (limit !== undefined) query.set("limit", String(limit));
   if (cursor !== undefined) query.set("cursor", cursor);
   const qs = query.toString();
-  return request<ImportPage>(`${apiUrl}/imports${qs ? `?${qs}` : ""}`);
+  return request<ImportPage>(api, `/imports${qs ? `?${qs}` : ""}`);
 }
 
 /** Una página de filas rechazadas. Para la siguiente, se pasa el nextCursor de esta. */
 export function listRejected(
-  apiUrl: string,
+  api: Api,
   id: string,
   { limit, cursor }: { limit?: number; cursor?: string } = {},
 ): Promise<RejectedPage> {
@@ -134,6 +150,7 @@ export function listRejected(
   if (cursor !== undefined) query.set("cursor", cursor);
   const qs = query.toString();
   return request<RejectedPage>(
-    `${apiUrl}/imports/${encodeURIComponent(id)}/rejected${qs ? `?${qs}` : ""}`,
+    api,
+    `/imports/${encodeURIComponent(id)}/rejected${qs ? `?${qs}` : ""}`,
   );
 }

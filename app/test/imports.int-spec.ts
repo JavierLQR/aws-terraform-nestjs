@@ -11,6 +11,7 @@ import { importItem } from '../src/imports/table';
 import {
   cleanup,
   futureDates,
+  givenApiClient,
   getImport,
   givenImport,
   givenImportRecord,
@@ -42,6 +43,19 @@ async function waitUntilProcessed(id: string) {
   return getImport(id);
 }
 
+// La clave de API de un cliente de prueba: la API la pide en cada llamada (x-api-key).
+let apiKey = '';
+
+/** fetch con la clave del cliente de prueba. Las pruebas de "sin clave" usan fetch a secas. */
+const apiFetch = (input: string, init: RequestInit = {}) =>
+  fetch(input, {
+    ...init,
+    headers: {
+      'x-api-key': apiKey,
+      ...(init.headers as Record<string, string>),
+    },
+  });
+
 /** Pide la lista hasta que cumple la condición: el índice se pone al día un instante después. */
 async function listUntil(
   url: string,
@@ -49,7 +63,7 @@ async function listUntil(
 ): Promise<ImportsPage> {
   let page: ImportsPage = { items: [] };
   for (let attempt = 0; attempt < 20; attempt++) {
-    page = (await (await fetch(url)).json()) as ImportsPage;
+    page = (await (await apiFetch(url)).json()) as ImportsPage;
     if (ready(page)) return page;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -64,6 +78,7 @@ describe('imports (contra LocalStack)', () => {
     app = await createApp();
     await app.listen(0);
     url = await app.getUrl();
+    apiKey = await givenApiClient();
   });
 
   afterAll(async () => {
@@ -77,7 +92,7 @@ describe('imports (contra LocalStack)', () => {
   it('POST /imports guarda el archivo, y la Lambda del worker termina el import', async () => {
     const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,89.90\nA-002,Mouse,abc\n`;
 
-    const response = await fetch(`${url}/imports`, {
+    const response = await apiFetch(`${url}/imports`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/csv' },
       body: csv,
@@ -116,7 +131,7 @@ describe('imports (contra LocalStack)', () => {
     trackIdempotencyKey(key);
     const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`;
     const post = () =>
-      fetch(`${url}/imports`, {
+      apiFetch(`${url}/imports`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
         body: csv,
@@ -170,7 +185,7 @@ describe('imports (contra LocalStack)', () => {
     const key = randomUUID();
     trackIdempotencyKey(key);
     const post = (body: string) =>
-      fetch(`${url}/imports`, {
+      apiFetch(`${url}/imports`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
         body,
@@ -186,7 +201,7 @@ describe('imports (contra LocalStack)', () => {
   });
 
   it('POST responde 400 si la Idempotency-Key pasa de 255 caracteres', async () => {
-    const response = await fetch(`${url}/imports`, {
+    const response = await apiFetch(`${url}/imports`, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/csv',
@@ -201,7 +216,7 @@ describe('imports (contra LocalStack)', () => {
   it('GET /imports/:id devuelve el import', async () => {
     const id = await givenImportRecord();
 
-    const response = await fetch(`${url}/imports/${id}`);
+    const response = await apiFetch(`${url}/imports/${id}`);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
@@ -221,14 +236,14 @@ describe('imports (contra LocalStack)', () => {
     expect(page1.nextCursor).toEqual(expect.any(String));
 
     const page2 = (await (
-      await fetch(
+      await apiFetch(
         `${url}/imports?status=FAILED&limit=2&cursor=${page1.nextCursor}`,
       )
     ).json()) as ImportsPage;
     expect(page2.items[0].id).toBe(oldest);
 
     // Ese cursor es de la lista de FAILED: con otro estado no vale.
-    const other = await fetch(
+    const other = await apiFetch(
       `${url}/imports?status=DONE&cursor=${page1.nextCursor}`,
     );
     expect(other.status).toBe(400);
@@ -255,13 +270,13 @@ describe('imports (contra LocalStack)', () => {
     ['un limit fuera de rango', 'limit=0'],
     ['un cursor inventado', 'cursor=basura'],
   ])('GET /imports responde 400 con %s', async (_caso, query) => {
-    const response = await fetch(`${url}/imports?${query}`);
+    const response = await apiFetch(`${url}/imports?${query}`);
 
     expect(response.status).toBe(400);
   });
 
   it('GET /imports responde 400 con todos los fallos a la vez, no solo el primero', async () => {
-    const response = await fetch(`${url}/imports?status=RARO&limit=0`);
+    const response = await apiFetch(`${url}/imports?status=RARO&limit=0`);
     const body = (await response.json()) as { message: unknown };
 
     expect(response.status).toBe(400);
@@ -282,7 +297,7 @@ describe('imports (contra LocalStack)', () => {
       { line: 12, raw: ',Monitor,499', reason: 'falta el sku' },
     ]);
 
-    const first = await fetch(`${url}/imports/${id}/rejected?limit=2`);
+    const first = await apiFetch(`${url}/imports/${id}/rejected?limit=2`);
     const page1 = (await first.json()) as RejectedPage;
 
     // En orden de línea: el 12 va después del 5 gracias a los ceros de la SK.
@@ -290,7 +305,7 @@ describe('imports (contra LocalStack)', () => {
     expect(page1.items.map((row) => row.line)).toEqual([2, 5]);
     expect(page1.nextCursor).toEqual(expect.any(String));
 
-    const second = await fetch(
+    const second = await apiFetch(
       `${url}/imports/${id}/rejected?limit=2&cursor=${page1.nextCursor}`,
     );
 
@@ -301,7 +316,7 @@ describe('imports (contra LocalStack)', () => {
   });
 
   it('GET /imports/:id/rejected responde 404 si ese import no existe', async () => {
-    const response = await fetch(`${url}/imports/no-existe/rejected`);
+    const response = await apiFetch(`${url}/imports/no-existe/rejected`);
 
     expect(response.status).toBe(404);
   });
@@ -312,13 +327,13 @@ describe('imports (contra LocalStack)', () => {
   ])('GET /imports/:id/rejected responde 400 con %s', async (_caso, query) => {
     const id = await givenImportRecord('DONE');
 
-    const response = await fetch(`${url}/imports/${id}/rejected?${query}`);
+    const response = await apiFetch(`${url}/imports/${id}/rejected?${query}`);
 
     expect(response.status).toBe(400);
   });
 
   it('GET /imports/:id responde 404 si ese import no existe', async () => {
-    const response = await fetch(`${url}/imports/no-existe`);
+    const response = await apiFetch(`${url}/imports/no-existe`);
 
     expect(response.status).toBe(404);
   });
@@ -331,7 +346,7 @@ describe('imports (contra LocalStack)', () => {
     ],
     ['con el cuerpo vacío', { 'Content-Type': 'text/csv' }, '   '],
   ])('POST /imports responde 400 %s', async (_caso, headers, body) => {
-    const response = await fetch(`${url}/imports`, {
+    const response = await apiFetch(`${url}/imports`, {
       method: 'POST',
       headers,
       body,
@@ -340,13 +355,15 @@ describe('imports (contra LocalStack)', () => {
     expect(response.status).toBe(400);
   });
 
-  it('responde a la petición previa del navegador (CORS) y deja mandar Idempotency-Key', async () => {
+  it('responde a la petición previa del navegador (CORS), sin clave, y deja mandar x-api-key e Idempotency-Key', async () => {
+    // El navegador hace esta pregunta sin credenciales: tiene que contestarse sin clave.
     const response = await fetch(`${url}/imports`, {
       method: 'OPTIONS',
       headers: {
         Origin: 'http://web.example',
         'Access-Control-Request-Method': 'POST',
-        'Access-Control-Request-Headers': 'content-type,idempotency-key',
+        'Access-Control-Request-Headers':
+          'content-type,idempotency-key,x-api-key',
       },
     });
 
@@ -355,10 +372,53 @@ describe('imports (contra LocalStack)', () => {
     expect(response.headers.get('access-control-allow-headers')).toMatch(
       /idempotency-key/i,
     );
+    expect(response.headers.get('access-control-allow-headers')).toMatch(
+      /x-api-key/i,
+    );
+  });
+
+  it('sin clave de API responde 401', async () => {
+    const response = await fetch(`${url}/imports`);
+
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { message: string }).message).toBe(
+      'Falta la clave de API (header x-api-key)',
+    );
+  });
+
+  it('con una clave que no existe responde 401', async () => {
+    const response = await fetch(`${url}/imports`, {
+      headers: {
+        'x-api-key': 'cli_no-existe-00000000000000000000000000000000000',
+      },
+    });
+
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { message: string }).message).toBe(
+      'La clave de API no es válida',
+    );
+  });
+
+  it('el import guarda el cliente que lo subió', async () => {
+    const acmeKey = await givenApiClient('acme');
+
+    const created = (await (
+      await fetch(`${url}/imports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv', 'x-api-key': acmeKey },
+        body: `sku,nombre,precio\n${uniqueSku()},Teclado,89.90\n`,
+      })
+    ).json()) as { id: string };
+    trackImport(created.id);
+
+    const record = (await (
+      await apiFetch(`${url}/imports/${created.id}`)
+    ).json()) as Record<string, unknown>;
+    expect(record).toMatchObject({ id: created.id, clientId: 'acme' });
   });
 
   it('responde 413 con CORS si el CSV pasa de 5 MB, para que el navegador pueda leer el error', async () => {
-    const response = await fetch(`${url}/imports`, {
+    const response = await apiFetch(`${url}/imports`, {
       method: 'POST',
       headers: { 'Content-Type': 'text/csv', Origin: 'http://web.example' },
       body: 'x'.repeat(5 * 1024 * 1024 + 1),

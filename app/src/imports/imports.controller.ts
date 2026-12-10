@@ -10,6 +10,7 @@ import {
   Query,
 } from '@nestjs/common';
 
+import { ClientId } from '../auth/client-id.decorator';
 import { ImportsService } from './imports.service';
 import { ListImportsQuery, PageQuery } from './imports.query';
 
@@ -21,6 +22,7 @@ export class ImportsController {
   @HttpCode(202) // aceptado: se procesa en segundo plano
   create(
     @Body() csv: unknown,
+    @ClientId() clientId: string, // quién lo sube: lo apuntó el Guard
     @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     // Si no llega como text/csv, Nest no lo entrega como texto.
@@ -38,7 +40,7 @@ export class ImportsController {
         'La Idempotency-Key debe tener entre 1 y 255 caracteres',
       );
     }
-    return this.imports.create(csv, idempotencyKey);
+    return this.imports.create(csv, clientId, idempotencyKey);
   }
 
   @Get(':id')

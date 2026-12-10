@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import {
@@ -9,6 +9,7 @@ import {
   loadConfig,
   newIdempotencyKey,
   waitUntilFinished,
+  type Api,
   type ImportView,
   type RejectedRow,
 } from "@/lib/api";
@@ -18,8 +19,14 @@ import { ImportsList } from "./imports-list";
 // Filas rechazadas por página: pocas a propósito, para que se vea el "Cargar más".
 const PAGE_SIZE = 5;
 
+// Dónde se guarda la clave de API: solo en esta pestaña (sessionStorage). Al cerrarla, se olvida.
+const KEY_STORAGE = "csv-imports-api-key";
+
 export default function Home() {
   const [apiUrl, setApiUrl] = useState<string>();
+  // La clave del cliente: sin ella, la API no deja pasar (403/401).
+  const [apiKey, setApiKey] = useState<string>();
+  const [draftKey, setDraftKey] = useState("");
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
   const [current, setCurrent] = useState<ImportView>();
@@ -30,16 +37,39 @@ export default function Home() {
   const [refreshKey, setRefreshKey] = useState(0);
   const detail = useRef<HTMLElement>(null);
 
-  // La URL de la API sale de config.json, que Terraform deja junto a la web.
+  // La URL de la API sale de config.json, que Terraform deja junto a la web; la clave, de esta
+  // pestaña, si ya se pegó antes.
   useEffect(() => {
     loadConfig().then(
-      (config) => setApiUrl(config.apiUrl),
+      (config) => {
+        setApiUrl(config.apiUrl);
+        setApiKey(sessionStorage.getItem(KEY_STORAGE) ?? undefined);
+      },
       (reason: Error) => setError(reason.message),
     );
   }, []);
 
+  // Las dos juntas: con qué URL y con qué clave se llama a la API. Mismo objeto mientras no
+  // cambien, para que la lista no se recargue en cada pintado.
+  const api = useMemo<Api | undefined>(
+    () => (apiUrl && apiKey ? { url: apiUrl, key: apiKey } : undefined),
+    [apiUrl, apiKey],
+  );
+
+  function saveKey(value: string) {
+    sessionStorage.setItem(KEY_STORAGE, value);
+    setApiKey(value);
+    setError(undefined);
+  }
+
+  function forgetKey() {
+    sessionStorage.removeItem(KEY_STORAGE);
+    setApiKey(undefined);
+    setDraftKey("");
+  }
+
   /** Trae la siguiente página de rechazadas y la añade a las que ya se ven. */
-  async function loadRejected(api: string, id: string, cursor?: string) {
+  async function loadRejected(api: Api, id: string, cursor?: string) {
     const page = await listRejected(api, id, { limit: PAGE_SIZE, cursor });
     setRows((shown) => [...shown, ...page.items]);
     setNextCursor(page.nextCursor);
@@ -58,7 +88,7 @@ export default function Home() {
     }
   }
 
-  function importFile(api: string, csvFile: File) {
+  function importFile(api: Api, csvFile: File) {
     setCurrent(undefined);
     setRows([]);
     setNextCursor(undefined);
@@ -74,7 +104,7 @@ export default function Home() {
   }
 
   /** Un import elegido en la lista: se muestra como el actual, con sus rechazadas. */
-  function selectImport(api: string, item: ImportView) {
+  function selectImport(api: Api, item: ImportView) {
     // flushSync pinta el detalle en el acto, para poder llevarlo a la vista y darle el foco:
     // está encima de la lista, y sin esto el clic en una fila de abajo parecería no hacer nada.
     flushSync(() => {
@@ -92,10 +122,46 @@ export default function Home() {
       <h1>Importador de CSV</h1>
       <p className="hint">Sube un CSV con las columnas sku, nombre y precio.</p>
 
+      {apiUrl && !apiKey && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (draftKey.trim()) saveKey(draftKey.trim());
+          }}
+        >
+          <label>
+            Clave de API{" "}
+            <input
+              type="password"
+              autoComplete="off"
+              placeholder="cli_…"
+              value={draftKey}
+              onChange={(event) => setDraftKey(event.target.value)}
+            />
+          </label>
+          <button type="submit" disabled={!draftKey.trim()}>
+            Usar esta clave
+          </button>
+          <p className="hint">
+            La da quien administra la API (bash scripts/api-client.sh &lt;entorno&gt; create
+            &lt;cliente&gt;). Se guarda solo en esta pestaña.
+          </p>
+        </form>
+      )}
+
+      {apiKey && (
+        <p className="hint">
+          Clave: <code>{apiKey.slice(0, 8)}…</code>{" "}
+          <button type="button" className="link" disabled={busy} onClick={forgetKey}>
+            cambiar
+          </button>
+        </p>
+      )}
+
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (apiUrl && file) void importFile(apiUrl, file);
+          if (api && file) void importFile(api, file);
         }}
       >
         <label>
@@ -107,7 +173,7 @@ export default function Home() {
             onChange={(event) => setFile(event.target.files?.[0])}
           />
         </label>
-        <button type="submit" disabled={!apiUrl || !file || busy}>
+        <button type="submit" disabled={!api || !file || busy}>
           {busy ? "Importando…" : "Importar"}
         </button>
       </form>
@@ -159,11 +225,11 @@ export default function Home() {
               ))}
             </tbody>
           </table>
-          {apiUrl && nextCursor && (
+          {api && nextCursor && (
             <button
               type="button"
               disabled={busy}
-              onClick={() => void run(() => loadRejected(apiUrl, current.id, nextCursor))}
+              onClick={() => void run(() => loadRejected(api, current.id, nextCursor))}
             >
               Cargar más
             </button>
@@ -171,12 +237,12 @@ export default function Home() {
         </section>
       )}
 
-      {apiUrl && (
+      {api && (
         <ImportsList
-          apiUrl={apiUrl}
+          api={api}
           refreshKey={refreshKey}
           disabled={busy}
-          onSelect={(item) => selectImport(apiUrl, item)}
+          onSelect={(item) => selectImport(api, item)}
         />
       )}
     </main>

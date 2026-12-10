@@ -22,8 +22,11 @@ import {
   s3,
   sqs,
 } from '../src/aws';
+import { hashApiKey, newApiKey } from '../src/auth/api-keys';
 import {
+  ENTITY,
   type RejectedRow,
+  apiKeyKey,
   importItem,
   importKey,
   rejectedRowItem,
@@ -33,10 +36,33 @@ import {
 const createdImports: string[] = [];
 const createdSkus: string[] = [];
 const createdIdempotencyKeys: string[] = [];
+const createdApiKeyHashes: string[] = [];
 
 /** Anota un import para borrarlo al final: archivo, reporte y registro. */
 export function trackImport(id: string): void {
   createdImports.push(id);
+}
+
+/**
+ * Da de alta un cliente de API solo en la tabla (su huella), como haría el script
+ * scripts/api-client.sh, y devuelve su clave. Se borra al final.
+ */
+export async function givenApiClient(clientId = 'tests'): Promise<string> {
+  const key = newApiKey();
+  const hash = hashApiKey(key);
+  await db.send(
+    new PutCommand({
+      TableName: IMPORTS_TABLE,
+      Item: {
+        ...apiKeyKey(hash),
+        entity: ENTITY.apiKey,
+        clientId,
+        createdAt: new Date().toISOString(),
+      },
+    }),
+  );
+  createdApiKeyHashes.push(hash);
+  return key;
 }
 
 /** Anota una Idempotency-Key para borrarla al final. */
@@ -202,6 +228,11 @@ export async function cleanup(): Promise<void> {
     ]),
     ...createdSkus.map((sku) =>
       db.send(new DeleteCommand({ TableName: PRODUCTS_TABLE, Key: { sku } })),
+    ),
+    ...createdApiKeyHashes.map((hash) =>
+      db.send(
+        new DeleteCommand({ TableName: IMPORTS_TABLE, Key: apiKeyKey(hash) }),
+      ),
     ),
     ...createdIdempotencyKeys.map((idempotencyKey) =>
       db.send(

@@ -61,6 +61,7 @@ const ImportEntity = new Entity({
     imported: number().optional(),
     rejected: number().optional(),
     error: string().optional(),
+    clientId: string().optional(),
   }),
   // Las claves salen del id, como en table.ts; el id también se guarda como atributo.
   computeKey: ({ id }) => importKey(id),
@@ -93,10 +94,10 @@ const RejectedRowEntity = new Entity({
 });
 
 export const toolboxStore: ImportsStore = {
-  async create({ id, status, createdAt }) {
+  async create({ id, status, createdAt, clientId }) {
     try {
       await ImportEntity.build(PutItemCommand)
-        .item({ id, status, createdAt })
+        .item({ id, status, createdAt, clientId })
         .options({
           condition: { attr: 'id', exists: false },
           returnValuesOnConditionFalse: 'ALL_OLD',

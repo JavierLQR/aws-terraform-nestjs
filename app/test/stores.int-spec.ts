@@ -57,11 +57,16 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
 
-    expect(await store.create({ id, status: 'DONE', createdAt })).toEqual({
-      created: true,
-    });
+    expect(
+      await store.create({ id, status: 'DONE', createdAt, clientId: 'acme' }),
+    ).toEqual({ created: true });
 
-    expect(await store.get(id)).toEqual({ id, status: 'DONE', createdAt });
+    expect(await store.get(id)).toEqual({
+      id,
+      status: 'DONE',
+      createdAt,
+      clientId: 'acme',
+    });
     expect(await getImport(id)).toMatchObject({
       PK: `IMPORT#${id}`,
       SK: 'META',
@@ -69,6 +74,7 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
       id,
       status: 'DONE',
       createdAt,
+      clientId: 'acme',
     });
   });
 
