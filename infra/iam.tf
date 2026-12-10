@@ -141,3 +141,71 @@ resource "aws_iam_role_policy" "relay" {
     ]
   })
 }
+
+# ── Rol del mensajero (webhooks) ───────────────────────────────
+resource "aws_iam_role" "webhook_sender" {
+  name               = "imports-webhook-sender-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "webhook_sender_logs" {
+  role       = aws_iam_role.webhook_sender.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el mensajero puede tocar: consumir la cola de avisos (y retrasar un aviso para
+# reintentarlo más tarde) y leer los secretos con los que firma. Con la clave de KMS que SSM
+# trae por defecto (aws/ssm), basta ssm:GetParameter.
+resource "aws_iam_role_policy" "webhook_sender" {
+  name = "imports-webhook-sender-${local.environment}"
+  role = aws_iam_role.webhook_sender.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Resource = aws_sqs_queue.webhooks.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = aws_ssm_parameter.webhook_signing_secrets.arn
+      },
+    ]
+  })
+}
+
+# ── Rol del cliente de prueba ──────────────────────────────────
+resource "aws_iam_role" "webhook_client" {
+  name               = "imports-webhook-client-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "webhook_client_logs" {
+  role       = aws_iam_role.webhook_client.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el cliente de prueba puede tocar: leer su copia del secreto y anotar en su buzón.
+resource "aws_iam_role_policy" "webhook_client" {
+  name = "imports-webhook-client-${local.environment}"
+  role = aws_iam_role.webhook_client.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = aws_ssm_parameter.webhook_client_secret.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.webhook_client_inbox.arn
+      },
+    ]
+  })
+}

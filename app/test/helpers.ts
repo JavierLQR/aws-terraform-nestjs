@@ -220,16 +220,19 @@ type ImportEventMessage = {
 };
 
 /**
- * Espera a que llegue al buzón (team o user) el evento de ese import, lo saca del
- * buzón y lo devuelve. undefined si no llega en unos `seconds` segundos.
+ * Espera a que llegue al buzón (team, user o la DLQ de los webhooks) el evento de ese import,
+ * lo saca del buzón y lo devuelve. undefined si no llega en unos `seconds` segundos.
  */
 export async function takeEvent(
-  inbox: 'team' | 'user',
+  inbox: 'team' | 'user' | 'webhooks-dlq',
   importId: string,
   seconds = 30,
 ): Promise<ImportEventMessage | undefined> {
-  const QueueName =
-    inbox === 'team' ? process.env.TEAM_INBOX : process.env.USER_INBOX;
+  const QueueName = {
+    team: process.env.TEAM_INBOX,
+    user: process.env.USER_INBOX,
+    'webhooks-dlq': process.env.WEBHOOKS_DLQ,
+  }[inbox];
   const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName }));
 
   for (let attempt = 0; attempt < seconds; attempt++) {
@@ -255,4 +258,57 @@ export async function takeEvent(
     }
   }
   return undefined;
+}
+
+/** Un intento de entrega tal como lo anotó el cliente de prueba en su buzón. */
+export type WebhookAttempt = {
+  webhookId: string;
+  attempt: number;
+  event: string;
+  timestamp: number;
+  signatureValid: boolean;
+  signatures: number;
+  status: number;
+  body: Record<string, unknown> | null;
+};
+
+/**
+ * Espera a que el cliente de prueba anote `count` intentos de entrega del webhook de ese
+ * import, los saca de su buzón y los devuelve en orden de intento. Si no llegan en unos
+ * `seconds` segundos, devuelve los que haya.
+ */
+export async function takeWebhookAttempts(
+  importId: string,
+  count: number,
+  seconds = 45,
+): Promise<WebhookAttempt[]> {
+  const { QueueUrl } = await sqs.send(
+    new GetQueueUrlCommand({ QueueName: process.env.WEBHOOK_CLIENT_INBOX }),
+  );
+  const attempts: WebhookAttempt[] = [];
+  const deadline = Date.now() + seconds * 1000;
+
+  while (attempts.length < count && Date.now() < deadline) {
+    const { Messages = [] } = await sqs.send(
+      new ReceiveMessageCommand({
+        QueueUrl,
+        MaxNumberOfMessages: 10,
+        WaitTimeSeconds: 1,
+        VisibilityTimeout: 2, // lo que no es nuestro reaparece enseguida para otros tests
+      }),
+    );
+    for (const message of Messages) {
+      const attempt = JSON.parse(message.Body ?? '{}') as WebhookAttempt;
+      if (attempt.body?.importId === importId) {
+        attempts.push(attempt);
+        await sqs.send(
+          new DeleteMessageCommand({
+            QueueUrl,
+            ReceiptHandle: message.ReceiptHandle,
+          }),
+        );
+      }
+    }
+  }
+  return attempts.sort((a, b) => a.attempt - b.attempt);
 }

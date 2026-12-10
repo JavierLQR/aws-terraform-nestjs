@@ -6,6 +6,11 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 6.0"
     }
+    # Para generar el secreto de los webhooks (webhooks.tf) sin que pase por el state.
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7"
+    }
   }
 }
 
@@ -39,5 +44,6 @@ provider "aws" {
     s3         = local.localstack
     sns        = local.localstack
     sqs        = local.localstack
+    ssm        = local.localstack
   }
 }

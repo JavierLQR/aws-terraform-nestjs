@@ -1,6 +1,7 @@
-// Las tres entradas para AWS Lambda. Lambda no levanta un servidor: llama a una de estas
-// funciones por cada petición (api), por cada lote de mensajes de la cola (worker) o por
-// cada lote de cambios de la tabla imports (relay).
+// Las entradas para AWS Lambda. Lambda no levanta un servidor: llama a una de estas funciones
+// por cada petición (api), por cada lote de mensajes de la cola (worker), por cada lote de
+// cambios de la tabla imports (relay) o por cada aviso para el cliente (webhookSender, y
+// webhookClient, el cliente de prueba).
 import type { RequestListener } from 'node:http';
 import serverlessExpress from '@codegenie/serverless-express';
 import type {
@@ -86,3 +87,8 @@ export const worker = async (event: SQSEvent): Promise<SQSBatchResponse> => {
 // ── Lambda del cartero (relay) ─────────────────────────────────
 // AWS lee el stream de la tabla imports y le pasa cada lote de cambios.
 export { relay } from './imports/relay';
+
+// ── Lambdas del webhook de salida ──────────────────────────────
+// El mensajero entrega cada aviso al cliente; el cliente de prueba hace de cliente en LocalStack.
+export { webhookSender } from './webhooks/sender';
+export { webhookClient } from './webhooks/client';
