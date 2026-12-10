@@ -1,7 +1,12 @@
 // Utilidades para los tests de integración (los que hablan con LocalStack).
 import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import { DeleteCommand, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+} from '@aws-sdk/lib-dynamodb';
 import {
   DeleteMessageCommand,
   GetQueueUrlCommand,
@@ -17,6 +22,13 @@ import {
   s3,
   sqs,
 } from '../src/aws';
+import {
+  type RejectedRow,
+  importItem,
+  importKey,
+  rejectedRowItem,
+  withoutKeys,
+} from '../src/imports/table';
 
 const createdImports: string[] = [];
 const createdSkus: string[] = [];
@@ -58,7 +70,7 @@ export async function givenImportRecord(
   await db.send(
     new PutCommand({
       TableName: IMPORTS_TABLE,
-      Item: { id, status },
+      Item: importItem(id, { status }),
     }),
   );
   return id;
@@ -81,11 +93,102 @@ export async function givenImport(
   return givenImportRecord(status, id);
 }
 
-export async function getImport(id: string) {
+/**
+ * Guarda un import con ese estado y esa fecha de creación, así que sale en las listas (los
+ * índices). Nunca en PENDING: el cartero lo encolaría y el worker intentaría procesarlo.
+ */
+export async function givenListedImport(
+  status: string,
+  createdAt: string,
+): Promise<string> {
+  const id = newImportId();
+  await db.send(
+    new PutCommand({
+      TableName: IMPORTS_TABLE,
+      Item: importItem(id, { status, createdAt }),
+    }),
+  );
+  return id;
+}
+
+/** Guarda filas rechazadas de un import, como las deja el worker. */
+export async function givenRejectedRows(
+  id: string,
+  rows: RejectedRow[],
+): Promise<void> {
+  for (const row of rows) {
+    await db.send(
+      new PutCommand({
+        TableName: IMPORTS_TABLE,
+        Item: rejectedRowItem(id, row),
+      }),
+    );
+  }
+}
+
+// La primera fecha que futureDates aún no ha dado en este archivo de pruebas.
+let nextDate = 0;
+
+/**
+ * Fechas de dentro de 100 años, así estos imports son los más nuevos de su lista. Parten de
+ * la hora actual: cada ejecución es más nueva que la anterior, y si una ejecución cortada
+ * (un Ctrl-C) deja restos, la siguiente sigue saliendo por delante. Además, nunca repite ni
+ * retrocede: cada llamada empieza después de la última fecha que dio, así los imports de una
+ * prueba no se intercalan con los de la anterior aunque vayan muy seguidas.
+ */
+export function futureDates(count: number): string[] {
+  const start = Math.max(Date.now() + 100 * 365 * 24 * 3600 * 1000, nextDate);
+  nextDate = start + count * 1000;
+  return Array.from({ length: count }, (_, i) =>
+    new Date(start + i * 1000).toISOString(),
+  );
+}
+
+/** Un item tal cual está en la tabla de imports, con sus claves: para mirar su forma. */
+export async function getItem(key: { PK: string; SK: string }) {
   const { Item } = await db.send(
-    new GetCommand({ TableName: IMPORTS_TABLE, Key: { id } }),
+    new GetCommand({ TableName: IMPORTS_TABLE, Key: key }),
   );
   return Item;
+}
+
+export async function getImport(id: string) {
+  const { Item } = await db.send(
+    new GetCommand({ TableName: IMPORTS_TABLE, Key: importKey(id) }),
+  );
+  return Item;
+}
+
+/** Las filas rechazadas de un import, en orden de línea. */
+export async function getRejectedRows(id: string) {
+  const { Items = [] } = await db.send(
+    new QueryCommand({
+      TableName: IMPORTS_TABLE,
+      KeyConditionExpression: 'PK = :pk AND begins_with(SK, :rejected)',
+      ExpressionAttributeValues: {
+        ':pk': importKey(id).PK,
+        ':rejected': 'REJECTED#',
+      },
+    }),
+  );
+  return Items.map(withoutKeys);
+}
+
+/** Borra todos los items de un import: el import y sus filas rechazadas. */
+async function deleteImportItems(id: string): Promise<void> {
+  const { Items = [] } = await db.send(
+    new QueryCommand({
+      TableName: IMPORTS_TABLE,
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': importKey(id).PK },
+      ProjectionExpression: 'PK, SK',
+    }),
+  );
+  await Promise.all(
+    (Items as { PK: string; SK: string }[]).map(({ PK, SK }) =>
+      db.send(new DeleteCommand({ TableName: IMPORTS_TABLE, Key: { PK, SK } })),
+    ),
+  );
 }
 
 /** Borra de LocalStack lo que dejaron los tests, para no ensuciar tu entorno local. */
@@ -95,10 +198,7 @@ export async function cleanup(): Promise<void> {
       s3.send(
         new DeleteObjectCommand({ Bucket: BUCKET, Key: `uploads/${id}.csv` }),
       ),
-      s3.send(
-        new DeleteObjectCommand({ Bucket: BUCKET, Key: `reports/${id}.json` }),
-      ),
-      db.send(new DeleteCommand({ TableName: IMPORTS_TABLE, Key: { id } })),
+      deleteImportItems(id),
     ]),
     ...createdSkus.map((sku) =>
       db.send(new DeleteCommand({ TableName: PRODUCTS_TABLE, Key: { sku } })),

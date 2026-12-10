@@ -1,0 +1,106 @@
+/* Algo limpio y legible: fuente del sistema, ancho máximo y colores que siguen el tema. */
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 2rem 1rem;
+}
+
+h1 {
+  margin-top: 0;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin: 1rem 0;
+}
+
+button {
+  padding: 0.5rem 1rem;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.hint {
+  opacity: 0.75;
+}
+
+.error {
+  color: #d92d20;
+}
+
+/* El estado va escrito, no solo en color. */
+.status {
+  padding: 0.1rem 0.6rem;
+  border: 1px solid;
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+.status-done {
+  color: #12b76a;
+}
+
+.status-failed {
+  color: #d92d20;
+}
+
+.status-pending,
+.status-processing {
+  color: #f79009;
+}
+
+table {
+  width: 100%;
+  margin: 0.5rem 0 1rem;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.4rem 0.6rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  text-align: left;
+}
+
+code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9em;
+}
+
+select {
+  font: inherit;
+}
+
+/* Un botón que parece enlace: el id de cada import en la lista. */
+button.link {
+  padding: 0;
+  border: none;
+  text-decoration: underline;
+}
+
+section + section {
+  margin-top: 2rem;
+}

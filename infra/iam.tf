@@ -28,7 +28,8 @@ resource "aws_iam_role_policy_attachment" "api_logs" {
   policy_arn = local.lambda_logs_policy
 }
 
-# Lo que la API puede tocar: subir a uploads/, crear y leer imports, y guardar claves de
+# Lo que la API puede tocar: subir a uploads/, crear y leer imports (con sus filas
+# rechazadas), y guardar claves de
 # idempotencia. No encola: eso lo hace el relay al ver cada import nuevo en el stream.
 resource "aws_iam_role_policy" "api" {
   name = "imports-api-${local.environment}"
@@ -43,9 +44,10 @@ resource "aws_iam_role_policy" "api" {
         Resource = "${aws_s3_bucket.files.arn}/uploads/*"
       },
       {
-        Effect   = "Allow"
-        Action   = ["dynamodb:PutItem", "dynamodb:GetItem"]
-        Resource = aws_dynamodb_table.imports.arn
+        Effect = "Allow"
+        Action = ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:Query"]
+        # La tabla y sus índices: consultar un índice es otro recurso para IAM.
+        Resource = [aws_dynamodb_table.imports.arn, "${aws_dynamodb_table.imports.arn}/index/*"]
       },
       {
         Effect   = "Allow"
@@ -67,8 +69,8 @@ resource "aws_iam_role_policy_attachment" "worker_logs" {
   policy_arn = local.lambda_logs_policy
 }
 
-# Lo que el worker puede tocar: leer uploads/, escribir reports/, actualizar imports,
-# guardar productos y consumir la cola.
+# Lo que el worker puede tocar: leer uploads/, actualizar imports y guardar sus filas
+# rechazadas, guardar productos y consumir la cola.
 resource "aws_iam_role_policy" "worker" {
   name = "imports-worker-${local.environment}"
   role = aws_iam_role.worker.id
@@ -83,12 +85,7 @@ resource "aws_iam_role_policy" "worker" {
       },
       {
         Effect   = "Allow"
-        Action   = ["s3:PutObject"]
-        Resource = "${aws_s3_bucket.files.arn}/reports/*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem"]
+        Action   = ["dynamodb:UpdateItem", "dynamodb:PutItem"]
         Resource = aws_dynamodb_table.imports.arn
       },
       {

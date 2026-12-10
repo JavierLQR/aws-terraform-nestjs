@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
-import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import {
+  BadRequestException,
   Injectable,
   NotFoundException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 
-import { BUCKET, IDEMPOTENCY_TABLE, IMPORTS_TABLE, db, s3 } from '../aws';
+import { BUCKET, IDEMPOTENCY_TABLE, s3 } from '../aws';
+import { dynamoTable } from '../dynamo';
+import { InvalidCursorError, importsStore } from './imports.store';
 
 // Durante cuánto tiempo una Idempotency-Key sirve para reintentar la misma petición.
 const KEY_TTL_SECONDS = 24 * 60 * 60;
+
+const idempotencyKeys = dynamoTable(IDEMPOTENCY_TABLE, ['idempotencyKey']);
 
 @Injectable()
 export class ImportsService {
@@ -36,31 +39,35 @@ export class ImportsService {
     // 2. El registro del import, a DynamoDB, si no existe ya. Al guardarlo, el stream de la
     //    tabla lo anota y el relay avisa al worker: la API no habla con la cola, así que no
     //    hay doble escritura. Si ya existía, es un reintento y se responde con su estado.
-    try {
-      await db.send(
-        new PutCommand({
-          TableName: IMPORTS_TABLE,
-          Item: { id, status: 'PENDING', createdAt: new Date().toISOString() },
-          ConditionExpression: 'attribute_not_exists(id)',
-          // Si la condición falla, DynamoDB devuelve el registro que encontró, sin otra
-          // lectura. Viene en su formato crudo: { status: { S: 'DONE' } }, S = texto.
-          ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
-        }),
-      );
-    } catch (error) {
-      if (!(error instanceof ConditionalCheckFailedException)) throw error;
-      return { id, status: error.Item?.status?.S as string };
-    }
-
-    return { id, status: 'PENDING' };
+    const result = await importsStore.create({
+      id,
+      status: 'PENDING',
+      createdAt: new Date().toISOString(),
+    });
+    return { id, status: result.created ? 'PENDING' : result.status };
   }
 
   async get(id: string) {
-    const { Item } = await db.send(
-      new GetCommand({ TableName: IMPORTS_TABLE, Key: { id } }),
+    const item = await importsStore.get(id);
+    if (!item) throw new NotFoundException(`No existe el import ${id}`);
+    return item;
+  }
+
+  /** Imports del más nuevo al más viejo, todos o solo los de un estado, por páginas. */
+  listImports(status: string | undefined, limit: number, cursor?: string) {
+    return badCursorAs400(
+      importsStore.list({ status, limit, cursor }),
+      'cursor inválido para esta lista',
     );
-    if (!Item) throw new NotFoundException(`No existe el import ${id}`);
-    return Item;
+  }
+
+  /** Las filas rechazadas de un import, en orden de línea y por páginas. */
+  async listRejected(id: string, limit: number, cursor?: string) {
+    await this.get(id); // 404 si el import no existe
+    return badCursorAs400(
+      importsStore.listRejected(id, { limit, cursor }),
+      'cursor inválido',
+    );
   }
 
   /**
@@ -74,31 +81,33 @@ export class ImportsService {
     const bodyHash = createHash('sha256').update(csv).digest('hex');
     const importId = randomUUID();
 
-    try {
-      await db.send(
-        new PutCommand({
-          TableName: IDEMPOTENCY_TABLE,
-          Item: {
-            idempotencyKey,
-            importId,
-            bodyHash,
-            expiresAt: Math.floor(Date.now() / 1000) + KEY_TTL_SECONDS,
-          },
-          // Solo la primera petición con esta clave consigue guardarla.
-          ConditionExpression: 'attribute_not_exists(idempotencyKey)',
-          ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
-        }),
+    // Solo la primera petición con esta clave consigue guardarla.
+    const existing = await idempotencyKeys.putNew({
+      idempotencyKey,
+      importId,
+      bodyHash,
+      expiresAt: Math.floor(Date.now() / 1000) + KEY_TTL_SECONDS,
+    });
+    if (!existing) return importId;
+
+    // La clave ya estaba: es un reintento, y existing es la fila que guardó el primero.
+    if (existing.bodyHash !== bodyHash) {
+      throw new UnprocessableEntityException(
+        'Esa Idempotency-Key ya se usó con otro archivo',
       );
-      return importId;
-    } catch (error) {
-      if (!(error instanceof ConditionalCheckFailedException)) throw error;
-      // La clave ya estaba: es un reintento, y error.Item es la fila que guardó el primero.
-      if (error.Item?.bodyHash?.S !== bodyHash) {
-        throw new UnprocessableEntityException(
-          'Esa Idempotency-Key ya se usó con otro archivo',
-        );
-      }
-      return error.Item.importId?.S as string;
     }
+    return existing.importId as string;
+  }
+}
+
+/** Un cursor que no es de esa lista es un error de quien llama: 400 con ese mensaje. */
+async function badCursorAs400<T>(read: Promise<T>, message: string) {
+  try {
+    return await read;
+  } catch (error) {
+    if (error instanceof InvalidCursorError) {
+      throw new BadRequestException(message);
+    }
+    throw error;
   }
 }

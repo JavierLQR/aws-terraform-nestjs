@@ -18,22 +18,38 @@ jest.mock('../log', () => ({ log: () => undefined }));
 type Image = NonNullable<DynamoDBRecord['dynamodb']>['NewImage'];
 const status = (value: string): Image => ({ status: { S: value } });
 
-/** Un cambio de la tabla imports tal como lo entrega el stream: el después y el antes. */
+/** Un cambio de un import tal como lo entrega el stream: el después y el antes. */
 function change(
   eventName: DynamoDBRecord['eventName'],
   id: string,
   after: Image,
   before?: Image,
 ): DynamoDBRecord {
+  const asImport = (image?: Image): Image =>
+    image && { entity: { S: 'Import' }, id: { S: id }, ...image };
   return {
     eventName,
     dynamodb: {
-      Keys: { id: { S: id } },
-      NewImage: { id: { S: id }, ...after },
-      OldImage: before,
+      Keys: { PK: { S: `IMPORT#${id}` }, SK: { S: 'META' } },
+      NewImage: asImport(after),
+      OldImage: asImport(before),
     },
   };
 }
+
+/** Una fila rechazada nueva: vive en la misma tabla, así que el stream también la ve. */
+const rejectedRow = (id: string): DynamoDBRecord => ({
+  eventName: 'INSERT',
+  dynamodb: {
+    Keys: { PK: { S: `IMPORT#${id}` }, SK: { S: 'REJECTED#000003' } },
+    NewImage: {
+      entity: { S: 'RejectedRow' },
+      line: { N: '3' },
+      raw: { S: 'A-002,Mouse,abc' },
+      reason: { S: 'precio inválido' },
+    },
+  },
+});
 
 const streamEvent = (...records: DynamoDBRecord[]): DynamoDBStreamEvent => ({
   Records: records,
@@ -100,6 +116,7 @@ describe('relay', () => {
         change('MODIFY', 'abc', status('PROCESSING'), status('PENDING')), // el worker lo tomó
         change('INSERT', 'xyz', status('PROCESSING')), // un import "ya tomado", como los de los tests
         change('MODIFY', 'xyz', status('DONE'), status('DONE')), // ya había terminado antes
+        rejectedRow('abc'), // una fila rechazada no es un import
       ),
     );
 

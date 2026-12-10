@@ -1,3 +1,9 @@
+locals {
+  # La URL pública de la API dentro de LocalStack (en AWS real sería
+  # aws_api_gateway_stage.api.invoke_url). La usan la salida api_url y el config.json de la web.
+  api_url = "http://${aws_api_gateway_rest_api.api.id}.execute-api.localhost.localstack.cloud:4566/${aws_api_gateway_stage.api.stage_name}"
+}
+
 resource "aws_api_gateway_rest_api" "api" {
   name = "imports-${local.environment}"
 }

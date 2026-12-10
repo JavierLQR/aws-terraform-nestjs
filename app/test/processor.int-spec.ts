@@ -1,12 +1,12 @@
 // Tests de integración: necesitan LocalStack arriba y "terraform apply" hecho.
-import { GetObjectCommand } from '@aws-sdk/client-s3';
 import { GetCommand } from '@aws-sdk/lib-dynamodb';
 
-import { BUCKET, PRODUCTS_TABLE, db, s3 } from '../src/aws';
+import { PRODUCTS_TABLE, db } from '../src/aws';
 import { processImport } from '../src/imports/import.processor';
 import {
   cleanup,
   getImport,
+  getRejectedRows,
   givenImport,
   givenImportRecord,
   newImportId,
@@ -39,7 +39,6 @@ describe('processImport (contra LocalStack)', () => {
       total: 3,
       imported: 1,
       rejected: 2,
-      reportKey: `reports/${id}.json`,
     });
 
     const product = await db.send(
@@ -47,10 +46,8 @@ describe('processImport (contra LocalStack)', () => {
     );
     expect(product.Item).toEqual({ sku, name: 'Teclado', price: 89.9 });
 
-    const report = await s3.send(
-      new GetObjectCommand({ Bucket: BUCKET, Key: `reports/${id}.json` }),
-    );
-    expect(JSON.parse((await report.Body?.transformToString()) ?? '')).toEqual([
+    // Las rechazadas quedan en la tabla, dentro de la carpeta del import, en orden de línea.
+    expect(await getRejectedRows(id)).toEqual([
       {
         line: 3,
         raw: 'A-002,Mouse,abc',

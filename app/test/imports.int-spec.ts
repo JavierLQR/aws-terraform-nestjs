@@ -7,11 +7,15 @@ import type { INestApplication } from '@nestjs/common';
 
 import { createApp } from '../src/app';
 import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
+import { importItem } from '../src/imports/table';
 import {
   cleanup,
+  futureDates,
   getImport,
   givenImport,
   givenImportRecord,
+  givenListedImport,
+  givenRejectedRows,
   takeEvent,
   trackIdempotencyKey,
   trackImport,
@@ -19,6 +23,14 @@ import {
 } from './helpers';
 
 type ImportResponse = { id: string; status: string };
+type ImportsPage = {
+  items: { id: string; status: string; createdAt?: string }[];
+  nextCursor?: string;
+};
+type RejectedPage = {
+  items: { line: number; raw: string; reason: string }[];
+  nextCursor?: string;
+};
 
 /** Espera a que el worker (la Lambda que dispara la cola) termine el import. Se rinde a los 30 s. */
 async function waitUntilProcessed(id: string) {
@@ -28,6 +40,20 @@ async function waitUntilProcessed(id: string) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return getImport(id);
+}
+
+/** Pide la lista hasta que cumple la condición: el índice se pone al día un instante después. */
+async function listUntil(
+  url: string,
+  ready: (page: ImportsPage) => boolean,
+): Promise<ImportsPage> {
+  let page: ImportsPage = { items: [] };
+  for (let attempt = 0; attempt < 20; attempt++) {
+    page = (await (await fetch(url)).json()) as ImportsPage;
+    if (ready(page)) return page;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return page;
 }
 
 describe('imports (contra LocalStack)', () => {
@@ -41,8 +67,11 @@ describe('imports (contra LocalStack)', () => {
   });
 
   afterAll(async () => {
-    await app.close();
-    await cleanup();
+    try {
+      await app.close();
+    } finally {
+      await cleanup(); // aunque falle el cierre, no deja restos en la tabla
+    }
   });
 
   it('POST /imports guarda el archivo, y la Lambda del worker termina el import', async () => {
@@ -121,7 +150,12 @@ describe('imports (contra LocalStack)', () => {
     await db.send(
       new PutCommand({
         TableName: IMPORTS_TABLE,
-        Item: { id, status: 'DONE', total: 1, imported: 1, rejected: 0 },
+        Item: importItem(id, {
+          status: 'DONE',
+          total: 1,
+          imported: 1,
+          rejected: 0,
+        }),
       }),
     );
 
@@ -173,6 +207,116 @@ describe('imports (contra LocalStack)', () => {
     expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
   });
 
+  it('GET /imports?status=FAILED devuelve los de ese estado, del más nuevo al más viejo, por páginas', async () => {
+    const [t1, t2, t3] = futureDates(3);
+    const oldest = await givenListedImport('FAILED', t1);
+    const middle = await givenListedImport('FAILED', t2);
+    const newest = await givenListedImport('FAILED', t3);
+
+    const page1 = await listUntil(
+      `${url}/imports?status=FAILED&limit=2`,
+      (page) => page.items[0]?.id === newest,
+    );
+    expect(page1.items.map((item) => item.id)).toEqual([newest, middle]);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+
+    const page2 = (await (
+      await fetch(
+        `${url}/imports?status=FAILED&limit=2&cursor=${page1.nextCursor}`,
+      )
+    ).json()) as ImportsPage;
+    expect(page2.items[0].id).toBe(oldest);
+
+    // Ese cursor es de la lista de FAILED: con otro estado no vale.
+    const other = await fetch(
+      `${url}/imports?status=DONE&cursor=${page1.nextCursor}`,
+    );
+    expect(other.status).toBe(400);
+  });
+
+  it('GET /imports sin status devuelve todos los estados, del más nuevo al más viejo', async () => {
+    const [t1, t2, t3] = futureDates(3);
+    const done = await givenListedImport('DONE', t1);
+    const failed = await givenListedImport('FAILED', t2);
+    const processing = await givenListedImport('PROCESSING', t3);
+    const ours = [processing, failed, done];
+
+    const page = await listUntil(`${url}/imports?limit=100`, (listed) =>
+      ours.every((id) => listed.items.some((item) => item.id === id)),
+    );
+    expect(
+      page.items.map((item) => item.id).filter((id) => ours.includes(id)),
+    ).toEqual(ours);
+  });
+
+  it.each([
+    ['un estado que no existe', 'status=RARO'],
+    ['un estado en minúsculas', 'status=failed'],
+    ['un limit fuera de rango', 'limit=0'],
+    ['un cursor inventado', 'cursor=basura'],
+  ])('GET /imports responde 400 con %s', async (_caso, query) => {
+    const response = await fetch(`${url}/imports?${query}`);
+
+    expect(response.status).toBe(400);
+  });
+
+  it('GET /imports responde 400 con todos los fallos a la vez, no solo el primero', async () => {
+    const response = await fetch(`${url}/imports?status=RARO&limit=0`);
+    const body = (await response.json()) as { message: unknown };
+
+    expect(response.status).toBe(400);
+    expect(body.message).toHaveLength(2);
+    expect(body.message).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/status/) as string,
+        expect.stringMatching(/limit/) as string,
+      ]),
+    );
+  });
+
+  it('GET /imports/:id/rejected devuelve las filas rechazadas, de 2 en 2 con un cursor', async () => {
+    const id = await givenImportRecord('DONE');
+    await givenRejectedRows(id, [
+      { line: 2, raw: 'A-001,,10', reason: 'falta el nombre' },
+      { line: 5, raw: 'A-002,Mouse,abc', reason: 'precio inválido' },
+      { line: 12, raw: ',Monitor,499', reason: 'falta el sku' },
+    ]);
+
+    const first = await fetch(`${url}/imports/${id}/rejected?limit=2`);
+    const page1 = (await first.json()) as RejectedPage;
+
+    // En orden de línea: el 12 va después del 5 gracias a los ceros de la SK.
+    expect(first.status).toBe(200);
+    expect(page1.items.map((row) => row.line)).toEqual([2, 5]);
+    expect(page1.nextCursor).toEqual(expect.any(String));
+
+    const second = await fetch(
+      `${url}/imports/${id}/rejected?limit=2&cursor=${page1.nextCursor}`,
+    );
+
+    // La última página no trae cursor: no queda nada más.
+    expect(await second.json()).toEqual({
+      items: [{ line: 12, raw: ',Monitor,499', reason: 'falta el sku' }],
+    });
+  });
+
+  it('GET /imports/:id/rejected responde 404 si ese import no existe', async () => {
+    const response = await fetch(`${url}/imports/no-existe/rejected`);
+
+    expect(response.status).toBe(404);
+  });
+
+  it.each([
+    ['un cursor inventado', 'cursor=basura'],
+    ['un limit fuera de rango', 'limit=500'],
+  ])('GET /imports/:id/rejected responde 400 con %s', async (_caso, query) => {
+    const id = await givenImportRecord('DONE');
+
+    const response = await fetch(`${url}/imports/${id}/rejected?${query}`);
+
+    expect(response.status).toBe(400);
+  });
+
   it('GET /imports/:id responde 404 si ese import no existe', async () => {
     const response = await fetch(`${url}/imports/no-existe`);
 
@@ -194,5 +338,33 @@ describe('imports (contra LocalStack)', () => {
     });
 
     expect(response.status).toBe(400);
+  });
+
+  it('responde a la petición previa del navegador (CORS) y deja mandar Idempotency-Key', async () => {
+    const response = await fetch(`${url}/imports`, {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'http://web.example',
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'content-type,idempotency-key',
+      },
+    });
+
+    expect(response.status).toBe(204);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
+    expect(response.headers.get('access-control-allow-headers')).toMatch(
+      /idempotency-key/i,
+    );
+  });
+
+  it('responde 413 con CORS si el CSV pasa de 5 MB, para que el navegador pueda leer el error', async () => {
+    const response = await fetch(`${url}/imports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv', Origin: 'http://web.example' },
+      body: 'x'.repeat(5 * 1024 * 1024 + 1),
+    });
+
+    expect(response.status).toBe(413);
+    expect(response.headers.get('access-control-allow-origin')).toBe('*');
   });
 });

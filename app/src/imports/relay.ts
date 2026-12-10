@@ -4,6 +4,7 @@ import type { DynamoDBRecord, DynamoDBStreamEvent } from 'aws-lambda';
 import { QUEUE_URL, sqs } from '../aws';
 import { log } from '../log';
 import { type ImportEvent, publishImportEvent } from './events';
+import { ENTITY } from './table';
 
 /**
  * El cartero: convierte los cambios de la tabla imports (su stream) en avisos.
@@ -14,7 +15,7 @@ import { type ImportEvent, publishImportEvent } from './events';
  */
 export async function relay(event: DynamoDBStreamEvent): Promise<void> {
   for (const record of event.Records) {
-    const importId = record.dynamodb?.Keys?.id?.S;
+    const importId = record.dynamodb?.NewImage?.id?.S;
 
     if (isNewImport(record)) {
       await sqs.send(
@@ -40,9 +41,11 @@ export async function relay(event: DynamoDBStreamEvent): Promise<void> {
 
 /** Un import recién creado en PENDING, que es como los crea la API. */
 function isNewImport(record: DynamoDBRecord): boolean {
+  const item = record.dynamodb?.NewImage;
   return (
     record.eventName === 'INSERT' &&
-    record.dynamodb?.NewImage?.status?.S === 'PENDING'
+    item?.entity?.S === ENTITY.import &&
+    item.status?.S === 'PENDING'
   );
 }
 
@@ -51,10 +54,11 @@ function isNewImport(record: DynamoDBRecord): boolean {
  * Los demás cambios, como PENDING → PROCESSING, no avisan a nadie.
  */
 function finishedEvent(record: DynamoDBRecord): ImportEvent | undefined {
-  const importId = record.dynamodb?.Keys?.id?.S;
   const after = record.dynamodb?.NewImage;
   const before = record.dynamodb?.OldImage;
+  const importId = after?.id?.S;
   if (record.eventName !== 'MODIFY' || !importId || !after) return undefined;
+  if (after.entity?.S !== ENTITY.import) return undefined; // una fila rechazada no termina
   if (after.status?.S === before?.status?.S) return undefined;
 
   // Formato crudo de DynamoDB: los números llegan como texto, { N: '3' }.

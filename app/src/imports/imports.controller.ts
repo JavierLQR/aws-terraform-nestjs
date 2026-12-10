@@ -7,9 +7,11 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
 } from '@nestjs/common';
 
 import { ImportsService } from './imports.service';
+import { ListImportsQuery, PageQuery } from './imports.query';
 
 @Controller('imports')
 export class ImportsController {
@@ -42,5 +44,19 @@ export class ImportsController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.imports.get(id);
+  }
+
+  // Los parámetros los valida el DTO (imports.query.ts), con el ValidationPipe de createApp.
+  @Get()
+  list(@Query() { status, limit = 20, cursor }: ListImportsQuery) {
+    return this.imports.listImports(status, limit, cursor);
+  }
+
+  @Get(':id/rejected')
+  rejected(
+    @Param('id') id: string,
+    @Query() { limit = 50, cursor }: PageQuery,
+  ) {
+    return this.imports.listRejected(id, limit, cursor);
   }
 }
