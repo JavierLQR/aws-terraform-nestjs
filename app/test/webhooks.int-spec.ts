@@ -5,8 +5,16 @@ import { randomUUID } from 'node:crypto';
 
 import { importsStore } from '../src/imports/imports.store';
 import {
+  getSubscription,
+  rotate,
+  saveSubscription,
+} from '../src/webhooks/subscriptions';
+import {
   cleanup,
   givenImportRecord,
+  givenWebhook,
+  newClientId,
+  newImportId,
   takeEvent,
   takeWebhookAttempts,
   trackImport,
@@ -15,6 +23,9 @@ import {
 afterAll(cleanup);
 
 describe('webhook de salida (contra LocalStack)', () => {
+  // Los imports de prueba son del cliente "tests": su webhook es el cliente de prueba.
+  beforeAll(() => givenWebhook('tests'));
+
   it('un import que pasa a DONE le llega al cliente firmado, con el id del evento y sus datos', async () => {
     const id = await givenImportRecord('PROCESSING');
 
@@ -35,6 +46,7 @@ describe('webhook de salida (contra LocalStack)', () => {
     expect(attempt.body).toEqual({
       type: 'ImportCompleted',
       importId: id,
+      clientId: 'tests',
       total: 3,
       imported: 2,
       rejected: 1,
@@ -59,6 +71,7 @@ describe('webhook de salida (contra LocalStack)', () => {
     expect(attempt.body).toEqual({
       type: 'ImportFailed',
       importId: id,
+      clientId: 'tests',
       reason: 'el archivo no es un CSV',
     });
   });
@@ -105,4 +118,56 @@ describe('webhook de salida (contra LocalStack)', () => {
     const parked = await takeEvent('webhooks-dlq', id);
     expect(parked?.['detail-type']).toBe('ImportCompleted');
   }, 120_000);
+
+  it('el aviso de una empresa sin webhook no se envía ni acaba en la DLQ', async () => {
+    const id = await givenImportRecord(
+      'PROCESSING',
+      newImportId(),
+      newClientId(),
+    );
+
+    await importsStore.update(id, {
+      status: 'DONE',
+      total: 0,
+      imported: 0,
+      rejected: 0,
+    });
+
+    // El evento sale (lo recibe el buzón del usuario)...
+    expect(await takeEvent('user', id)).toMatchObject({
+      'detail-type': 'ImportCompleted',
+    });
+    // ...pero no hay a quién mandar el webhook: ni intentos, ni reintentos hasta la DLQ (en dev,
+    // los 4 intentos la alcanzarían en unos 10 s).
+    const [attempts, parked] = await Promise.all([
+      takeWebhookAttempts(id, 1, 20),
+      takeEvent('webhooks-dlq', id, 20),
+    ]);
+    expect(attempts).toEqual([]);
+    expect(parked).toBeUndefined();
+  });
+
+  it('tras rotar, el aviso lleva dos firmas y el cliente lo acepta', async () => {
+    const subscription = await getSubscription('tests');
+    if (!subscription) throw new Error('falta el webhook de tests');
+    await saveSubscription(
+      'tests',
+      rotate(subscription, new Date()).subscription,
+    );
+    const id = await givenImportRecord('PROCESSING');
+
+    await importsStore.update(id, {
+      status: 'DONE',
+      total: 0,
+      imported: 0,
+      rejected: 0,
+    });
+
+    const [attempt] = await takeWebhookAttempts(id, 1);
+    expect(attempt).toMatchObject({
+      status: 200,
+      signatureValid: true,
+      signatures: 2,
+    });
+  });
 });

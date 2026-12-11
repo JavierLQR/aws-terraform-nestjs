@@ -2,15 +2,23 @@ import { PutEventsCommand } from '@aws-sdk/client-eventbridge';
 
 import { EVENT_BUS, events } from '../aws';
 
+// clientId: la empresa dueña del import, para mandar el webhook a la suya. Un import de antes
+// del paso 13 no tiene dueño, y su aviso no va a ningún webhook.
 export type ImportEvent =
   | {
       type: 'ImportCompleted';
       importId: string;
+      clientId?: string;
       total: number;
       imported: number;
       rejected: number;
     }
-  | { type: 'ImportFailed'; importId: string; reason: string };
+  | {
+      type: 'ImportFailed';
+      importId: string;
+      clientId?: string;
+      reason: string;
+    };
 
 /** Publica en EventBridge qué pasó con un import. Lanza un error si no se pudo publicar. */
 export async function publishImportEvent({

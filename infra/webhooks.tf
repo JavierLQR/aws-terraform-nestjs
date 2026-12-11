@@ -51,31 +51,9 @@ resource "aws_sqs_queue_policy" "webhooks" {
   })
 }
 
-# ── El secreto ─────────────────────────────────────────────────
-# Un valor efímero: Terraform lo genera al aplicar y no lo guarda en ningún sitio. value_wo es
-# de solo escritura: llega a SSM, pero nunca queda en el state. Se escribe una vez
-# (value_wo_version = 1); después solo lo cambia scripts/rotate-webhook-secret.sh.
-ephemeral "random_password" "webhook_secret" {
-  length  = 32
-  special = false
-}
-
-# Con lo que firma el mensajero: uno o dos secretos (dos mientras se rota, el nuevo primero).
-resource "aws_ssm_parameter" "webhook_signing_secrets" {
-  name             = "/csv-imports/${local.environment}/webhook/signing-secrets"
-  type             = "SecureString"
-  value_wo         = "whsec_${base64encode(ephemeral.random_password.webhook_secret.result)}"
-  value_wo_version = 1
-}
-
-# La copia que tiene el cliente. En la vida real se la damos al cliente una vez; aquí la usa
-# el cliente de prueba.
-resource "aws_ssm_parameter" "webhook_client_secret" {
-  name             = "/csv-imports/${local.environment}/webhook/client-secret"
-  type             = "SecureString"
-  value_wo         = "whsec_${base64encode(ephemeral.random_password.webhook_secret.result)}"
-  value_wo_version = 1
-}
+# ── Los secretos ───────────────────────────────────────────────
+# Cada empresa tiene los suyos, junto a la URL de su webhook, en un parámetro de SSM que crea la
+# API (PUT /webhook): ver app/src/webhooks/subscriptions.ts. Terraform ya no genera ninguno.
 
 # ── El mensajero ───────────────────────────────────────────────
 resource "aws_lambda_function" "webhook_sender" {
@@ -91,8 +69,6 @@ resource "aws_lambda_function" "webhook_sender" {
 
   environment {
     variables = merge(local.app_env, {
-      WEBHOOK_URL                = aws_lambda_function_url.webhook_client.function_url
-      WEBHOOK_SECRETS_PARAMETER  = aws_ssm_parameter.webhook_signing_secrets.name
       WEBHOOKS_QUEUE_URL         = aws_sqs_queue.webhooks.url
       WEBHOOK_RETRY_BASE_SECONDS = local.webhook_retries.base_seconds
       WEBHOOK_MAX_ATTEMPTS       = local.webhook_retries.max_attempts
@@ -109,8 +85,9 @@ resource "aws_lambda_event_source_mapping" "webhook_sender" {
 }
 
 # ── El cliente de prueba ───────────────────────────────────────
-# LocalStack no tiene a nadie fuera a quien avisar: esta Lambda hace de cliente. Comprueba la
-# firma y anota cada intento en su buzón, para que las pruebas vean qué llegó.
+# LocalStack no tiene a nadie fuera a quien avisar: esta Lambda hace de cliente de cualquier
+# empresa que la registre como webhook (scripts/webhook-client.sh). Comprueba la firma con el
+# secreto de esa empresa y anota cada intento en su buzón, para que las pruebas vean qué llegó.
 resource "aws_sqs_queue" "webhook_client_inbox" {
   name = "webhook-client-inbox-${local.environment}"
 }
@@ -128,8 +105,7 @@ resource "aws_lambda_function" "webhook_client" {
 
   environment {
     variables = merge(local.app_env, {
-      WEBHOOK_CLIENT_SECRET_PARAMETER = aws_ssm_parameter.webhook_client_secret.name
-      WEBHOOK_CLIENT_INBOX_URL        = aws_sqs_queue.webhook_client_inbox.url
+      WEBHOOK_CLIENT_INBOX_URL = aws_sqs_queue.webhook_client_inbox.url
     })
   }
 }

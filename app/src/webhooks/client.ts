@@ -3,25 +3,25 @@
 // hora) y anota cada intento en su buzón, para que las pruebas vean qué llegó y cuándo.
 // En la vida real este código lo escribe el cliente, en su sistema; y además ignoraría los
 // avisos repetidos por su webhook-id.
-import { GetParameterCommand } from '@aws-sdk/client-ssm';
 import { SendMessageCommand } from '@aws-sdk/client-sqs';
 import type {
   LambdaFunctionURLEvent,
   LambdaFunctionURLResult,
 } from 'aws-lambda';
 
-import { required, sqs, ssm } from '../aws';
+import { required, sqs } from '../aws';
 import { isValidSignature } from './signature';
+import { activeSecrets, getSubscription } from './subscriptions';
 
-/** La copia del secreto que tiene el cliente (se la dimos al configurar el webhook). */
-async function clientSecret(): Promise<string> {
-  const { Parameter } = await ssm.send(
-    new GetParameterCommand({
-      Name: required('WEBHOOK_CLIENT_SECRET_PARAMETER'),
-      WithDecryption: true,
-    }),
-  );
-  return Parameter?.Value ?? '';
+/**
+ * El secreto con el que se comprueba la firma: el más nuevo de la empresa del aviso. Un cliente
+ * real guarda su copia (se la dimos con PUT /webhook); este doble de pruebas, que sirve a todas
+ * las empresas de las pruebas, la lee de su suscripción.
+ */
+async function clientSecret(clientId: unknown): Promise<string | undefined> {
+  if (typeof clientId !== 'string') return undefined;
+  const subscription = await getSubscription(clientId);
+  return subscription && activeSecrets(subscription, new Date())[0];
 }
 
 /**
@@ -57,15 +57,18 @@ export const webhookClient = async (
   const attempt = Number(headers['webhook-attempt']);
 
   const signature = headers['webhook-signature'] ?? '';
-  const signatureValid = isValidSignature(
-    signature,
-    await clientSecret(),
-    webhookId,
-    timestamp,
-    text,
-    Math.floor(Date.now() / 1000),
-  );
   const body = parseBody(text);
+  const secret = await clientSecret(body?.clientId);
+  const signatureValid =
+    secret !== undefined &&
+    isValidSignature(
+      signature,
+      secret,
+      webhookId,
+      timestamp,
+      text,
+      Math.floor(Date.now() / 1000),
+    );
   // 401 si la firma o la hora no valen; 500 si toca fallar a propósito; si no, 200.
   const status = !signatureValid
     ? 401

@@ -104,6 +104,7 @@ describe('relay', () => {
       total: { N: '3' },
       imported: { N: '1' },
       rejected: { N: '2' },
+      clientId: { S: 'acme' }, // el dueño: a su webhook irá el aviso
     };
 
     await relay(
@@ -113,6 +114,7 @@ describe('relay', () => {
     expect(mockPublish).toHaveBeenCalledWith({
       type: 'ImportCompleted',
       importId: 'abc',
+      clientId: 'acme',
       total: 3,
       imported: 1,
       rejected: 2,
@@ -120,7 +122,7 @@ describe('relay', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('publica ImportFailed cuando un import pasa a FAILED, con el motivo', async () => {
+  it('publica ImportFailed cuando un import pasa a FAILED, con el motivo (sin dueño, sin clientId)', async () => {
     const failed = { ...status('FAILED'), error: { S: 'no es un CSV' } };
 
     await relay(

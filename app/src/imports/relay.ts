@@ -68,12 +68,15 @@ function finishedEvent(record: DynamoDBRecord): ImportEvent | undefined {
   if (record.eventName !== 'MODIFY' || !importId || !after) return undefined;
   if (after.entity?.S !== ENTITY.import) return undefined; // una fila rechazada no termina
   if (after.status?.S === before?.status?.S) return undefined;
+  const clientId = after.clientId?.S;
+  const owner = clientId ? { clientId } : {};
 
   // Formato crudo de DynamoDB: los números llegan como texto, { N: '3' }.
   if (after.status?.S === 'DONE') {
     return {
       type: 'ImportCompleted',
       importId,
+      ...owner,
       total: Number(after.total?.N),
       imported: Number(after.imported?.N),
       rejected: Number(after.rejected?.N),
@@ -83,6 +86,7 @@ function finishedEvent(record: DynamoDBRecord): ImportEvent | undefined {
     return {
       type: 'ImportFailed',
       importId,
+      ...owner,
       reason: after.error?.S ?? 'sin motivo',
     };
   }

@@ -54,6 +54,13 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["dynamodb:PutItem"]
         Resource = aws_dynamodb_table.idempotency_keys.arn
       },
+      {
+        # El webhook de cada empresa (PUT/GET/DELETE /webhook): solo los parámetros de esa ruta.
+        # Con la clave de KMS que SSM trae por defecto (aws/ssm), no hace falta permiso de KMS.
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
+        Resource = local.webhooks_parameters_arn
+      },
     ]
   })
 }
@@ -154,8 +161,8 @@ resource "aws_iam_role_policy_attachment" "webhook_sender_logs" {
 }
 
 # Lo que el mensajero puede tocar: consumir la cola de avisos (y retrasar un aviso para
-# reintentarlo más tarde) y leer los secretos con los que firma. Con la clave de KMS que SSM
-# trae por defecto (aws/ssm), basta ssm:GetParameter.
+# reintentarlo más tarde) y leer el webhook de cada empresa (su URL y sus secretos). Con la
+# clave de KMS que SSM trae por defecto (aws/ssm), basta ssm:GetParameter.
 resource "aws_iam_role_policy" "webhook_sender" {
   name = "imports-webhook-sender-${local.environment}"
   role = aws_iam_role.webhook_sender.id
@@ -171,7 +178,7 @@ resource "aws_iam_role_policy" "webhook_sender" {
       {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
-        Resource = aws_ssm_parameter.webhook_signing_secrets.arn
+        Resource = local.webhooks_parameters_arn
       },
     ]
   })
@@ -188,7 +195,8 @@ resource "aws_iam_role_policy_attachment" "webhook_client_logs" {
   policy_arn = local.lambda_logs_policy
 }
 
-# Lo que el cliente de prueba puede tocar: leer su copia del secreto y anotar en su buzón.
+# Lo que el cliente de prueba puede tocar: leer el secreto de la empresa del aviso (es un doble
+# de pruebas: un cliente real tiene su propia copia) y anotar en su buzón.
 resource "aws_iam_role_policy" "webhook_client" {
   name = "imports-webhook-client-${local.environment}"
   role = aws_iam_role.webhook_client.id
@@ -199,7 +207,7 @@ resource "aws_iam_role_policy" "webhook_client" {
       {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]
-        Resource = aws_ssm_parameter.webhook_client_secret.arn
+        Resource = local.webhooks_parameters_arn
       },
       {
         Effect   = "Allow"

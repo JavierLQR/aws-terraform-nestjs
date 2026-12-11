@@ -1,5 +1,9 @@
 // Utilidades para los tests de integración (los que hablan con LocalStack).
 import { randomUUID } from 'node:crypto';
+import {
+  GetFunctionUrlConfigCommand,
+  LambdaClient,
+} from '@aws-sdk/client-lambda';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import {
   BatchWriteCommand,
@@ -25,6 +29,11 @@ import {
 } from '../src/aws';
 import { hashApiKey, newApiKey } from '../src/auth/api-keys';
 import {
+  deleteSubscription,
+  newWebhookSecret,
+  saveSubscription,
+} from '../src/webhooks/subscriptions';
+import {
   ENTITY,
   type RejectedRow,
   apiKeyKey,
@@ -35,7 +44,10 @@ import {
 } from '../src/imports/table';
 
 const createdImports: string[] = [];
+// Para pedirle a Lambda la URL del cliente de prueba.
+const lambda = new LambdaClient({ endpoint: process.env.AWS_ENDPOINT_URL });
 const createdSkus: string[] = [];
+const createdWebhooks: string[] = [];
 const createdIdempotencyKeys: string[] = [];
 const createdApiKeyHashes: string[] = [];
 
@@ -81,6 +93,26 @@ export function newImportId(): string {
 /** Un cliente nuevo para una prueba: así sus listas solo tienen lo que esa prueba crea. */
 export function newClientId(): string {
   return `c-${randomUUID().slice(0, 8)}`;
+}
+
+/**
+ * Registra el cliente de prueba (la Lambda con URL) como webhook de esa empresa, como haría ella
+ * con PUT /webhook, y devuelve su secreto. Se borra al final.
+ */
+export async function givenWebhook(clientId: string): Promise<string> {
+  const { FunctionUrl } = await lambda.send(
+    new GetFunctionUrlConfigCommand({
+      FunctionName: process.env.WEBHOOK_CLIENT_FUNCTION,
+    }),
+  );
+  if (!FunctionUrl) throw new Error('El cliente de prueba no tiene URL');
+  const secret = newWebhookSecret();
+  await saveSubscription(clientId, {
+    url: FunctionUrl,
+    secrets: [{ value: secret }],
+  });
+  createdWebhooks.push(clientId);
+  return secret;
 }
 
 /** Un sku único, para no chocar con otras ejecuciones. */
@@ -279,6 +311,7 @@ export async function cleanup(): Promise<void> {
       PRODUCTS_TABLE,
       createdSkus.map((sku) => ({ sku })),
     ),
+    ...createdWebhooks.map((clientId) => deleteSubscription(clientId)),
     ...createdApiKeyHashes.map((hash) =>
       db.send(
         new DeleteCommand({ TableName: IMPORTS_TABLE, Key: apiKeyKey(hash) }),
@@ -315,8 +348,11 @@ export async function takeEvent(
     'webhooks-dlq': process.env.WEBHOOKS_DLQ,
   }[inbox];
   const { QueueUrl } = await sqs.send(new GetQueueUrlCommand({ QueueName }));
+  // Un plazo de verdad, no un número de consultas: con el buzón lleno de avisos de otras pruebas,
+  // cada consulta vuelve al instante y 30 consultas eran bastante menos de 30 segundos.
+  const deadline = Date.now() + seconds * 1000;
 
-  for (let attempt = 0; attempt < seconds; attempt++) {
+  while (Date.now() < deadline) {
     const { Messages = [] } = await sqs.send(
       new ReceiveMessageCommand({
         QueueUrl,

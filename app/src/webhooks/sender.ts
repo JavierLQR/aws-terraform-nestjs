@@ -1,9 +1,9 @@
 // El mensajero: lee los avisos de la cola webhooks (la regla import-finished deja ahí cada
-// import que termina), los firma y se los entrega al cliente con un POST. Si el cliente no lo
+// import que termina), los firma y se los entrega con un POST a la empresa dueña del import,
+// en la URL de su webhook y con sus secretos. Si el cliente no lo
 // acepta, el aviso vuelve a la cola y se reintenta más tarde, cada vez esperando el doble;
 // tras el último intento, SQS lo pasa a la DLQ.
 import { ChangeMessageVisibilityCommand } from '@aws-sdk/client-sqs';
-import { GetParameterCommand } from '@aws-sdk/client-ssm';
 import type {
   EventBridgeEvent,
   SQSBatchResponse,
@@ -11,44 +11,49 @@ import type {
   SQSRecord,
 } from 'aws-lambda';
 
-import { required, sqs, ssm } from '../aws';
+import { required, sqs } from '../aws';
 import { log, logError } from '../log';
 import { retryDelaySeconds, signatureHeader, webhookFor } from './signature';
+import { activeSecrets, getSubscription } from './subscriptions';
 
 /** Un cliente que no contesta en este tiempo cuenta como fallo. */
 const TIMEOUT_MS = 5000;
 
-/** Los secretos con los que se firma: uno, o dos mientras se rota (el nuevo primero). */
-async function signingSecrets(): Promise<string[]> {
-  // ponytail: se lee en cada aviso, sin caché, así una rotación vale al instante. Cachear
-  // unos segundos si el volumen crece: SSM limita las lecturas por segundo.
-  const { Parameter } = await ssm.send(
-    new GetParameterCommand({
-      Name: required('WEBHOOK_SECRETS_PARAMETER'),
-      WithDecryption: true,
-    }),
-  );
-  const secrets = (Parameter?.Value ?? '').split(' ').filter(Boolean);
-  if (secrets.length === 0) throw new Error('No hay secretos para firmar');
-  return secrets;
-}
-
-/** Entrega un aviso. true si el cliente lo aceptó (respondió 2xx). */
+/**
+ * Entrega un aviso a la empresa dueña del import, firmado con sus secretos vigentes. true si lo
+ * aceptó (respondió 2xx), o si no hay a quién mandarlo: sin dueño o sin webhook.
+ */
 async function deliver(record: SQSRecord): Promise<boolean> {
-  const event = JSON.parse(record.body) as EventBridgeEvent<string, object>;
+  const event = JSON.parse(record.body) as EventBridgeEvent<
+    string,
+    { clientId?: unknown }
+  >;
   const { id, type, body } = webhookFor(event);
+  const { clientId } = event.detail;
+  // ponytail: la suscripción se lee en cada aviso, sin caché, así un cambio vale al instante.
+  // Cachear unos segundos si el volumen crece: SSM limita las lecturas por segundo
+  const subscription =
+    typeof clientId === 'string' ? await getSubscription(clientId) : undefined;
+  if (!subscription) {
+    log('Sin webhook: aviso atendido sin enviar', {
+      webhookId: id,
+      type,
+      clientId,
+    });
+    return true;
+  }
   const attempt = Number(record.attributes.ApproximateReceiveCount);
   // La hora de ESTE intento: un reintento lleva hora y firma nuevas, pero el mismo id.
   const timestamp = Math.floor(Date.now() / 1000);
 
-  const response = await fetch(required('WEBHOOK_URL'), {
+  const response = await fetch(subscription.url, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       'webhook-id': id,
       'webhook-timestamp': String(timestamp),
       'webhook-signature': signatureHeader(
-        await signingSecrets(),
+        activeSecrets(subscription, new Date()),
         id,
         timestamp,
         body,
@@ -63,10 +68,12 @@ async function deliver(record: SQSRecord): Promise<boolean> {
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
 
-  // Nunca se registran los secretos ni la firma: solo qué aviso, qué intento y qué respondió.
+  // Nunca se registran los secretos ni la firma: solo qué aviso, de quién, qué intento y qué
+  // respondió.
   log('Webhook enviado', {
     webhookId: id,
     type,
+    clientId,
     attempt,
     status: response.status,
   });

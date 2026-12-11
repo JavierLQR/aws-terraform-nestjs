@@ -2,6 +2,11 @@ locals {
   # Aquí deja el pipeline un zip por versión: <commit>.zip (scripts/upload-artifact.sh).
   artifacts_bucket = "csv-imports-artifacts"
 
+  # El webhook de cada empresa: un parámetro de SSM por empresa bajo esta ruta, y el ARN de
+  # cualquiera de ellos, para dar permisos solo ahí.
+  webhooks_parameter_prefix = "/csv-imports/${local.environment}/webhooks/"
+  webhooks_parameters_arn   = "arn:aws:ssm:*:*:parameter${local.webhooks_parameter_prefix}*"
+
   # Lo que en tu máquina venía de .env.development, aquí lo pone Terraform.
   app_env = {
     APP_ENV           = local.environment # dev o prod: el código puede saber dónde corre
@@ -13,6 +18,8 @@ locals {
     EVENT_BUS         = aws_cloudwatch_event_bus.imports.name
     # El worker sabe en qué intento va: en el último, da el import por perdido y avisa.
     MAX_RECEIVE_COUNT = local.max_receive_count
+    # Dónde vive el webhook de cada empresa: un parámetro de SSM por empresa bajo esta ruta.
+    WEBHOOKS_PARAMETER_PREFIX = local.webhooks_parameter_prefix
   }
 }
 

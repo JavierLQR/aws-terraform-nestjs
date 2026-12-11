@@ -12,3 +12,9 @@ output "web_url" {
 output "app_version" {
   value = var.app_version
 }
+
+# La URL del cliente de prueba (la Lambda que hace de sistema del cliente): para registrarla como
+# webhook de una empresa con scripts/webhook-client.sh.
+output "webhook_client_url" {
+  value = aws_lambda_function_url.webhook_client.function_url
+}
