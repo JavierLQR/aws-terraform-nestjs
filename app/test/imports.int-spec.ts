@@ -1,18 +1,19 @@
 // Tests de integración: necesitan LocalStack arriba y "terraform apply" hecho.
 // Se corren con: npm run test:int
 import { randomUUID } from 'node:crypto';
-import { GetObjectCommand } from '@aws-sdk/client-s3';
-import { PutCommand } from '@aws-sdk/lib-dynamodb';
+import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
+import { GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb';
 import type { INestApplication } from '@nestjs/common';
 
 import { createApp } from '../src/app';
-import { BUCKET, IMPORTS_TABLE, db, s3 } from '../src/aws';
+import { BUCKET, IMPORTS_TABLE, PRODUCTS_TABLE, db, s3 } from '../src/aws';
 import { importItem } from '../src/imports/table';
 import {
   cleanup,
   futureDates,
   givenApiClient,
   getImport,
+  getRejectedRows,
   givenImport,
   givenImportRecord,
   givenListedImport,
@@ -21,6 +22,7 @@ import {
   newImportId,
   takeEvent,
   trackIdempotencyKey,
+  waitUntilProcessed,
   trackImport,
   uniqueSku,
 } from './helpers';
@@ -35,14 +37,27 @@ type RejectedPage = {
   nextCursor?: string;
 };
 
-/** Espera a que el worker (la Lambda que dispara la cola) termine el import. Se rinde a los 30 s. */
-async function waitUntilProcessed(id: string) {
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const item = await getImport(id);
-    if (item?.status === 'DONE' || item?.status === 'FAILED') return item;
-    await new Promise((resolve) => setTimeout(resolve, 500));
+type Upload = {
+  id: string;
+  status: string;
+  upload: { url: string; fields: Record<string, string>; expiresAt: string };
+};
+
+/** Sube un archivo con el permiso, como haría el cliente: los campos primero, el archivo al final. */
+function uploadWith(
+  upload: Upload['upload'],
+  body: string,
+  extraFields: Record<string, string> = {},
+) {
+  const form = new FormData();
+  for (const [name, value] of Object.entries({
+    ...upload.fields,
+    ...extraFields,
+  })) {
+    form.append(name, value);
   }
-  return getImport(id);
+  form.append('file', new Blob([body], { type: 'text/csv' }));
+  return fetch(upload.url, { method: 'POST', body: form });
 }
 
 // La clave de API de un cliente de prueba: la API la pide en cada llamada (x-api-key).
@@ -164,6 +179,154 @@ describe('imports (contra LocalStack)', () => {
       status: 'DONE',
       imported: 1,
     });
+  });
+
+  it('un archivo que llega a uploads/ pone en marcha el import que lo esperaba', async () => {
+    const id = await givenImportRecord('AWAITING_UPLOAD');
+
+    // El cliente sube su archivo directo a S3 (aquí, con el SDK): S3 avisa y el import arranca.
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: `uploads/${id}.csv`,
+        Body: `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+      }),
+    );
+
+    expect(await waitUntilProcessed(id)).toMatchObject({
+      status: 'DONE',
+      imported: 1,
+    });
+  });
+
+  it('si una sku se repite en el archivo, gana la última fila, como al reimportar', async () => {
+    const sku = uniqueSku();
+    const id = await givenImport(
+      `sku,nombre,precio\n${sku},Primero,10\n${sku},Segundo,20\n`,
+      'PENDING',
+    );
+
+    expect(await waitUntilProcessed(id)).toMatchObject({
+      status: 'DONE',
+      imported: 2,
+    });
+    const { Item } = await db.send(
+      new GetCommand({ TableName: PRODUCTS_TABLE, Key: { sku } }),
+    );
+    expect(Item).toMatchObject({ name: 'Segundo', price: 20 });
+  });
+
+  it('un CSV de 5 000 filas termina: el worker guarda los productos por lotes', async () => {
+    const rows = Array.from(
+      { length: 5000 },
+      (_, i) => `${uniqueSku()},Producto ${i},10.50`,
+    );
+    const id = await givenImport(
+      `sku,nombre,precio\n${rows.join('\n')}\n`,
+      'PENDING',
+    );
+
+    expect(await waitUntilProcessed(id)).toMatchObject({
+      status: 'DONE',
+      imported: 5000,
+    });
+  });
+
+  it('POST /imports/uploads crea el import en espera y da un permiso para subir su archivo', async () => {
+    const response = await apiFetch(`${url}/imports/uploads`, {
+      method: 'POST',
+    });
+    const body = (await response.json()) as Upload;
+    trackImport(body.id);
+
+    expect(response.status).toBe(201);
+    expect(body).toEqual({
+      id: expect.any(String) as string,
+      status: 'AWAITING_UPLOAD',
+      upload: {
+        url: expect.any(String) as string,
+        fields: expect.objectContaining({
+          key: `uploads/${body.id}.csv`,
+          'Content-Type': 'text/csv',
+        }) as Record<string, string>,
+        expiresAt: expect.any(String) as string,
+      },
+    });
+    expect(await getImport(body.id)).toMatchObject({
+      status: 'AWAITING_UPLOAD',
+      clientId: 'tests',
+    });
+
+    const uploaded = await uploadWith(
+      body.upload,
+      `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+    );
+    expect(uploaded.status).toBe(204);
+    expect(await waitUntilProcessed(body.id)).toMatchObject({
+      status: 'DONE',
+      imported: 1,
+    });
+  });
+
+  it('el permiso no deja subir un archivo de más de 10 MB', async () => {
+    const { id, upload } = (await (
+      await apiFetch(`${url}/imports/uploads`, { method: 'POST' })
+    ).json()) as Upload;
+    trackImport(id);
+
+    const response = await uploadWith(upload, 'a'.repeat(10 * 1024 * 1024 + 1));
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('EntityTooLarge');
+    expect(await getImport(id)).toMatchObject({ status: 'AWAITING_UPLOAD' });
+  });
+
+  it('el permiso no sirve para otro archivo', async () => {
+    const { id, upload } = (await (
+      await apiFetch(`${url}/imports/uploads`, { method: 'POST' })
+    ).json()) as Upload;
+    trackImport(id);
+
+    const response = await uploadWith(upload, 'sku,nombre,precio\n', {
+      key: `uploads/otro-${id}.csv`,
+    });
+
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+  });
+
+  it('GET /imports?status=AWAITING_UPLOAD lista los que esperan su archivo', async () => {
+    const [createdAt] = futureDates(1);
+    const id = await givenListedImport('AWAITING_UPLOAD', createdAt);
+
+    const page = await listUntil(
+      `${url}/imports?status=AWAITING_UPLOAD&limit=100`,
+      (listed) => (listed.items ?? []).some((item) => item.id === id),
+    );
+
+    expect((page.items ?? []).map((item) => item.id)).toContain(id);
+  });
+
+  it('un CSV de 5 000 filas rechazadas termina, cuenta todas y guarda las primeras 1 000', async () => {
+    const rows = Array.from(
+      { length: 5000 },
+      (_, i) => `RECH-${i},Producto ${i},abc`,
+    );
+    const id = await givenImport(
+      `sku,nombre,precio\n${rows.join('\n')}\n`,
+      'PENDING',
+    );
+
+    expect(await waitUntilProcessed(id)).toMatchObject({
+      status: 'DONE',
+      imported: 0,
+      rejected: 5000,
+    });
+    // Cada fila guardada es un cambio del stream que el relay tiene que leer: con tope, un
+    // archivo mal escrito no retrasa los avisos de los demás.
+    const stored = await getRejectedRows(id);
+    expect(stored).toHaveLength(1000);
+    expect(stored[0]).toMatchObject({ line: 2 });
   });
 
   it('un import que pasa a DONE avisa al usuario aunque el worker no publique nada', async () => {

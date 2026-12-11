@@ -8,6 +8,14 @@ import { importsStore } from './imports.store';
 
 const products = dynamoTable(PRODUCTS_TABLE, ['sku']);
 
+/**
+ * Cuántas filas rechazadas se guardan de un import. Cada una es un cambio del stream de la
+ * tabla, y el relay tiene que leerlos todos antes de llegar a los de los demás imports: sin
+ * tope, un archivo grande y mal escrito retrasaría el encolado y los avisos de todos (medido en
+ * LocalStack: 5 000 filas, 50 s de retraso). Para ver qué falla, con las primeras basta.
+ */
+export const MAX_STORED_REJECTED = 1000;
+
 /** Lo que hace el worker con un import. Si lanza error, el mensaje se reintenta. */
 export async function processImport(importId: string): Promise<void> {
   // Un mensaje repetido de un import que ya terminó no lo reprocesa ni vuelve a avisar.
@@ -34,16 +42,15 @@ export async function processImport(importId: string): Promise<void> {
   }
   const { valid, rejected } = parsed;
 
-  // ponytail: un PutItem por fila; pasar a BatchWrite (25 por llamada) si los archivos crecen
-  for (const product of valid) {
-    await products.put(product);
-  }
+  // Por lotes: uno a uno, el worker no terminaba ni 5 000 filas en sus 30 segundos.
+  await products.putMany(valid);
 
-  // Cada rechazada, como una hoja más en la carpeta del import (GET /imports/:id/rejected).
-  // ponytail: un PutItem por fila, igual que los productos
-  for (const row of rejected) {
-    await importsStore.addRejectedRow(importId, row);
-  }
+  // Cada rechazada, como una hoja más en la carpeta del import (GET /imports/:id/rejected), por
+  // lotes y con tope: el conteo (summary.rejected) es siempre el total.
+  await importsStore.addRejectedRows(
+    importId,
+    rejected.slice(0, MAX_STORED_REJECTED),
+  );
 
   const summary = {
     total: valid.length + rejected.length,

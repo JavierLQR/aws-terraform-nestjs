@@ -52,10 +52,16 @@ export type ImportsStore = {
    * cortado). false si ya estaba DONE o FAILED; error si no existe.
    */
   claim(id: string): Promise<boolean>;
+  /**
+   * Su archivo llegó a S3 (subida directa): lo pasa de AWAITING_UPLOAD a PENDING. false si no
+   * estaba esperando (un aviso repetido, o el archivo de un POST /imports de siempre) o si no
+   * existe; nunca lo crea.
+   */
+  markUploaded(id: string): Promise<boolean>;
   /** Cambia campos de un import. Error si no existe: nunca lo crea. */
   update(id: string, fields: Partial<Omit<ImportRecord, 'id'>>): Promise<void>;
-  /** Guarda una fila rechazada en la carpeta del import. */
-  addRejectedRow(id: string, row: RejectedRow): Promise<void>;
+  /** Guarda las filas rechazadas en la carpeta del import (por lotes, en la nuestra). */
+  addRejectedRows(id: string, rows: RejectedRow[]): Promise<void>;
   /** Las filas rechazadas de un import, en orden de línea, por páginas. */
   listRejected(
     id: string,
@@ -156,13 +162,22 @@ export const importsStore: ImportsStore = {
     return false; // ya terminó: un mensaje repetido
   },
 
+  async markUploaded(id) {
+    const result = await imports.update(
+      importKey(id),
+      { status: 'PENDING' },
+      { status: ['AWAITING_UPLOAD'] },
+    );
+    return result.updated;
+  },
+
   async update(id, fields) {
     const result = await imports.update(importKey(id), fields);
     if (!result.updated) throw new ImportNotFoundError(id);
   },
 
-  async addRejectedRow(id, row) {
-    await imports.put(rejectedRowItem(id, row));
+  async addRejectedRows(id, rows) {
+    await imports.putMany(rows.map((row) => rejectedRowItem(id, row)));
   },
 
   async listRejected(id, { limit, cursor }) {

@@ -112,7 +112,14 @@ export const INDEX = {
   byClientDate: 'by-client-date',
 } as const;
 
-export const IMPORT_STATUSES = ['PENDING', 'PROCESSING', 'DONE', 'FAILED'];
+// AWAITING_UPLOAD: creado con POST /imports/uploads, esperando que su archivo llegue a S3.
+export const IMPORT_STATUSES = [
+  'AWAITING_UPLOAD',
+  'PENDING',
+  'PROCESSING',
+  'DONE',
+  'FAILED',
+];
 
 /**
  * La consulta de la lista de imports de un cliente: con estado, el índice by-client-status; sin

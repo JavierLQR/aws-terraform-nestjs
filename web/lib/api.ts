@@ -1,7 +1,8 @@
 // Lo que la página necesita de la API del importador. Sin React, para poder probarlo sin
 // navegador (lib/api.test.ts).
 
-export type ImportStatus = "PENDING" | "PROCESSING" | "DONE" | "FAILED";
+// AWAITING_UPLOAD: la API dio el permiso de subida y el archivo aún no llegó a S3.
+export type ImportStatus = "AWAITING_UPLOAD" | "PENDING" | "PROCESSING" | "DONE" | "FAILED";
 
 export type ImportView = {
   id: string;
@@ -62,33 +63,65 @@ async function request<T>(api: Api, path: string, init: RequestInit = {}): Promi
   return body as T;
 }
 
-/**
- * Una Idempotency-Key nueva: 16 bytes al azar en hexadecimal. No usa crypto.randomUUID()
- * porque solo existe en contextos seguros (HTTPS o localhost), y la web de S3 va por HTTP.
- */
-export function newIdempotencyKey(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+/** Lo que da la API al pedir una subida: el import en espera y el permiso para subir su archivo. */
+export type Upload = {
+  id: string;
+  status: ImportStatus;
+  upload: { url: string; fields: Record<string, string>; expiresAt: string };
+};
+
+// El mismo máximo que firma la API en el permiso. Mejor avisar antes de subir nada.
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+/** Pide una subida directa: crea el import en espera y devuelve el permiso firmado. */
+export function startUpload(api: Api): Promise<Upload> {
+  return request<Upload>(api, "/imports/uploads", { method: "POST" });
 }
 
-// El mismo límite que la API. Por encima, el error lo daría API Gateway sin CORS y el
-// navegador solo diría "Failed to fetch": mejor avisar antes de subirlo.
-const MAX_CSV_BYTES = 5 * 1024 * 1024;
-
-/** Sube un CSV. La Idempotency-Key hace que un reintento devuelva el mismo import. */
-export async function createImport(
-  api: Api,
-  csv: string,
-  idempotencyKey: string,
-): Promise<ImportView> {
-  if (new TextEncoder().encode(csv).length > MAX_CSV_BYTES) {
-    throw new Error("El archivo pasa de 5 MB, que es lo máximo que acepta la API");
+/** Lanza un error que se entiende si S3 no aceptaría el archivo: vacío o de más de 10 MB. */
+function checkSize(file: Blob): void {
+  if (file.size === 0) throw new Error("El archivo está vacío");
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new Error("El archivo pasa de 10 MB, el máximo de la subida");
   }
-  return request<ImportView>(api, "/imports", {
-    method: "POST",
-    headers: { "Content-Type": "text/csv", "Idempotency-Key": idempotencyKey },
-    body: csv,
-  });
+}
+
+/**
+ * Sube un CSV por el camino directo. Comprueba el tamaño antes de pedir nada a la API: así no
+ * queda un import esperando un archivo que nunca llegará. Avisa del import en cuanto existe y
+ * devuelve su id cuando el archivo ya está en S3.
+ */
+export async function importCsv(
+  api: Api,
+  file: Blob,
+  onStarted: (item: ImportView) => void,
+): Promise<string> {
+  checkSize(file);
+  const { id, status, upload } = await startUpload(api);
+  onStarted({ id, status });
+  await uploadFile(upload, file);
+  return id;
+}
+
+/**
+ * Sube el archivo directo a S3 con el permiso: un formulario con los campos firmados y el
+ * archivo al final (S3 ignora lo que va detrás del archivo). No lleva la clave de API: lo que
+ * vale aquí es la firma del permiso.
+ */
+export async function uploadFile(upload: Upload["upload"], file: Blob): Promise<void> {
+  checkSize(file);
+  const form = new FormData();
+  for (const [name, value] of Object.entries(upload.fields)) form.append(name, value);
+  form.append("file", file);
+  const response = await fetch(upload.url, { method: "POST", body: form });
+  if (response.ok) return;
+  // S3 explica el error en XML: <Error><Code>EntityTooLarge</Code>...
+  const code = /<Code>([^<]+)<\/Code>/.exec(await response.text())?.[1];
+  if (code === "EntityTooLarge") {
+    throw new Error("El archivo pasa de 10 MB, el máximo de la subida");
+  }
+  if (code === "EntityTooSmall") throw new Error("El archivo está vacío");
+  throw new Error(`S3 rechazó la subida (${response.status}${code ? `: ${code}` : ""})`);
 }
 
 export function getImport(api: Api, id: string): Promise<ImportView> {
@@ -106,7 +139,8 @@ export async function waitUntilFinished(
   {
     onUpdate,
     intervalMs = 1000,
-    timeoutMs = 60000,
+    // Un CSV de 10 MB tarda unos dos minutos; el worker tiene hasta cinco.
+    timeoutMs = 6 * 60 * 1000,
   }: { onUpdate: (item: ImportView) => void; intervalMs?: number; timeoutMs?: number },
 ): Promise<ImportView> {
   const giveUpAt = Date.now() + timeoutMs;

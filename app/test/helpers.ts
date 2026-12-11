@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import {
+  BatchWriteCommand,
   DeleteCommand,
   GetCommand,
   PutCommand,
@@ -179,6 +180,16 @@ export function futureDates(count: number): string[] {
   );
 }
 
+/** Espera a que el worker (la Lambda que dispara la cola) termine el import. Se rinde a los 30 s. */
+export async function waitUntilProcessed(id: string) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const item = await getImport(id);
+    if (item?.status === 'DONE' || item?.status === 'FAILED') return item;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  return getImport(id);
+}
+
 /** Un item tal cual está en la tabla de imports, con sus claves: para mirar su forma. */
 export async function getItem(key: { PK: string; SK: string }) {
   const { Item } = await db.send(
@@ -210,20 +221,49 @@ export async function getRejectedRows(id: string) {
 }
 
 /** Borra todos los items de un import: el import y sus filas rechazadas. */
+/**
+ * Borra esas claves de una tabla por lotes de 25, ocho lotes a la vez: una a una, las miles de
+ * filas de las pruebas grandes tardaban más que el tiempo de la limpieza.
+ */
+async function deleteKeys(
+  TableName: string,
+  keys: Record<string, unknown>[],
+): Promise<void> {
+  const batches: Record<string, unknown>[][] = [];
+  for (let i = 0; i < keys.length; i += 25) batches.push(keys.slice(i, i + 25));
+  for (let i = 0; i < batches.length; i += 8) {
+    await Promise.all(
+      batches.slice(i, i + 8).map(async (batch) => {
+        let pending = batch.map((Key) => ({ DeleteRequest: { Key } }));
+        while (pending.length > 0) {
+          const { UnprocessedItems } = await db.send(
+            new BatchWriteCommand({ RequestItems: { [TableName]: pending } }),
+          );
+          pending = (UnprocessedItems?.[TableName] ?? []) as typeof pending;
+        }
+      }),
+    );
+  }
+}
+
+/** Todo lo de la carpeta de un import (su registro y sus filas rechazadas), página a página. */
 async function deleteImportItems(id: string): Promise<void> {
-  const { Items = [] } = await db.send(
-    new QueryCommand({
-      TableName: IMPORTS_TABLE,
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': importKey(id).PK },
-      ProjectionExpression: 'PK, SK',
-    }),
-  );
-  await Promise.all(
-    (Items as { PK: string; SK: string }[]).map(({ PK, SK }) =>
-      db.send(new DeleteCommand({ TableName: IMPORTS_TABLE, Key: { PK, SK } })),
-    ),
-  );
+  const keys: Record<string, unknown>[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  do {
+    const { Items = [], LastEvaluatedKey } = await db.send(
+      new QueryCommand({
+        TableName: IMPORTS_TABLE,
+        KeyConditionExpression: 'PK = :pk',
+        ExpressionAttributeValues: { ':pk': importKey(id).PK },
+        ProjectionExpression: 'PK, SK',
+        ExclusiveStartKey: startKey,
+      }),
+    );
+    keys.push(...Items);
+    startKey = LastEvaluatedKey;
+  } while (startKey);
+  await deleteKeys(IMPORTS_TABLE, keys);
 }
 
 /** Borra de LocalStack lo que dejaron los tests, para no ensuciar tu entorno local. */
@@ -235,8 +275,9 @@ export async function cleanup(): Promise<void> {
       ),
       deleteImportItems(id),
     ]),
-    ...createdSkus.map((sku) =>
-      db.send(new DeleteCommand({ TableName: PRODUCTS_TABLE, Key: { sku } })),
+    deleteKeys(
+      PRODUCTS_TABLE,
+      createdSkus.map((sku) => ({ sku })),
     ),
     ...createdApiKeyHashes.map((hash) =>
       db.send(

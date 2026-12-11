@@ -1,7 +1,9 @@
 // La misma batería para cada forma de hablar con la tabla de imports: nuestro mini-SDK,
 // DynamoDB-Toolbox y ElectroDB. Si todas pasan, se pueden intercambiar sin que la app note la
 // diferencia, y los datos que deja una los lee cualquiera (también los de antes de este paso).
-import { db } from '../src/aws';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+
+import { BUCKET, db, s3 } from '../src/aws';
 import {
   type ImportRecord,
   type ImportsStore,
@@ -18,6 +20,8 @@ import {
   givenRejectedRows,
   newClientId,
   newImportId,
+  uniqueSku,
+  waitUntilProcessed,
 } from './helpers';
 import { electroStore } from './stores/electrodb.store';
 import { toolboxStore } from './stores/toolbox.store';
@@ -328,6 +332,45 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
     expect(await getImport(missing)).toBeUndefined();
   });
 
+  it('markUploaded pasa a PENDING solo un import que espera su archivo', async () => {
+    const [waiting, done] = [newImportId(), newImportId()];
+    const [t1, t2] = futureDates(2);
+    await store.create({
+      id: waiting,
+      status: 'AWAITING_UPLOAD',
+      createdAt: t1,
+      clientId: 'acme',
+    });
+    await store.create({
+      id: done,
+      status: 'DONE',
+      createdAt: t2,
+      clientId: 'acme',
+    });
+
+    expect(await store.markUploaded(waiting)).toBe(true);
+    // Su archivo, justo después: así el worker desplegado, que lo toma un instante más tarde,
+    // lo termina en vez de reintentarlo hasta la DLQ. Subirlo antes no vale: el aviso de S3
+    // lo pondría en marcha primero y markUploaded devolvería false.
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: `uploads/${waiting}.csv`,
+        Body: `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+      }),
+    );
+    // Ya en PENDING, el sistema desplegado lo procesa como cualquier otro, y termina.
+    expect(await waitUntilProcessed(waiting)).toMatchObject({ status: 'DONE' });
+    // S3 puede repetir el aviso, y la segunda vez ya no espera nada.
+    expect(await store.markUploaded(waiting)).toBe(false);
+    expect(await store.markUploaded(done)).toBe(false);
+    expect(await store.get(done)).toMatchObject({ status: 'DONE' });
+
+    const missing = newImportId();
+    expect(await store.markUploaded(missing)).toBe(false);
+    expect(await getImport(missing)).toBeUndefined();
+  });
+
   it('ante un conflicto basta una petición: lo que había llega en la misma respuesta', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
@@ -388,12 +431,12 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
     expect(await getImport(missing)).toBeUndefined();
   });
 
-  it('addRejectedRow guarda cada fila con la forma de siempre, y listRejected las da en orden de línea, por páginas', async () => {
+  it('addRejectedRows guarda cada fila con la forma de siempre, y listRejected las da en orden de línea, por páginas', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
     await store.create({ id, status: 'DONE', createdAt, clientId: 'acme' });
 
-    for (const line of [12, 3, 7]) await store.addRejectedRow(id, row(line));
+    await store.addRejectedRows(id, [row(12), row(3), row(7)]);
 
     expect(
       await getItem({ PK: `IMPORT#${id}`, SK: 'REJECTED#000003' }),
@@ -433,7 +476,7 @@ describe.each(STORES)('lo que escribe %s', (_writer, writer) => {
     const [createdAt] = futureDates(1);
     await writer.create({ id, status: 'DONE', createdAt, clientId: 'acme' });
     await writer.update(id, { total: 2, imported: 1, rejected: 1 });
-    await writer.addRejectedRow(id, row(4));
+    await writer.addRejectedRows(id, [row(4)]);
 
     // Todas escriben la misma etiqueta de orden: comparten los índices de las listas.
     expect(await getImport(id)).toMatchObject({

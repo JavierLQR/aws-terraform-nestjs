@@ -29,7 +29,8 @@ resource "aws_lambda_function" "api" {
   s3_key    = "${var.app_version}.zip"
 
   environment {
-    variables = local.app_env
+    # Con qué dirección de S3 firma las subidas directas: la que ve quien sube (ver aws.ts).
+    variables = merge(local.app_env, { UPLOADS_ENDPOINT = local.localstack })
   }
 }
 
@@ -38,8 +39,10 @@ resource "aws_lambda_function" "worker" {
   role          = aws_iam_role.worker.arn
   runtime       = "nodejs24.x"
   handler       = "dist/lambda.worker" # mismo zip, otra función
-  timeout       = 30
-  memory_size   = 512
+  # Un CSV de 10 MB (unas 300 000 filas) tardó 115 s, medido con todas las filas válidas
+  # (2 600 filas por segundo, de punta a punta); las rechazadas también van por lotes.
+  timeout     = 300
+  memory_size = 512
 
   s3_bucket = local.artifacts_bucket
   s3_key    = "${var.app_version}.zip"

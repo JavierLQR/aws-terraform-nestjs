@@ -186,6 +186,26 @@ export const toolboxStore: ImportsStore = {
     }
   },
 
+  async markUploaded(id) {
+    try {
+      await ImportEntity.build(UpdateItemCommand)
+        .item({ id, status: 'PENDING' })
+        .options({
+          condition: {
+            and: [
+              { attr: 'id', exists: true },
+              { attr: 'status', eq: 'AWAITING_UPLOAD' },
+            ],
+          },
+        })
+        .send();
+      return true;
+    } catch (error) {
+      if (!(error instanceof ConditionalCheckFailedException)) throw error;
+      return false; // no esperaba nada, o no existe
+    }
+  },
+
   async update(id, fields) {
     try {
       await ImportEntity.build(UpdateItemCommand)
@@ -200,10 +220,13 @@ export const toolboxStore: ImportsStore = {
     }
   },
 
-  async addRejectedRow(id, row) {
-    await RejectedRowEntity.build(PutItemCommand)
-      .item({ importId: id, ...row })
-      .send();
+  async addRejectedRows(id, rows) {
+    // Una a una: en esta implementación de comparación solo importa que deje lo mismo.
+    for (const row of rows) {
+      await RejectedRowEntity.build(PutItemCommand)
+        .item({ importId: id, ...row })
+        .send();
+    }
   },
 
   async listRejected(id, { limit, cursor }) {

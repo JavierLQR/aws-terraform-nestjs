@@ -10,6 +10,15 @@ const config = { endpoint: process.env.AWS_ENDPOINT_URL };
 
 // forcePathStyle: LocalStack en localhost necesita la URL como host/bucket/archivo.
 export const s3 = new S3Client({ ...config, forcePathStyle: true });
+// Para firmar las subidas directas: la dirección de S3 que ve quien sube. En LocalStack es la de
+// tu máquina (desde la Lambda se ve otra); en AWS real no se define y vale la de siempre.
+export const uploadsS3 = new S3Client({
+  ...config,
+  ...(process.env.UPLOADS_ENDPOINT && {
+    endpoint: process.env.UPLOADS_ENDPOINT,
+  }),
+  forcePathStyle: true,
+});
 export const db = DynamoDBDocumentClient.from(new DynamoDBClient(config));
 export const sqs = new SQSClient(config);
 export const events = new EventBridgeClient(config);

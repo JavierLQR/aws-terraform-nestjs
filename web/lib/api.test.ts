@@ -2,11 +2,12 @@ import { afterEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  createImport,
+  importCsv,
   listImports,
   listRejected,
   loadConfig,
-  newIdempotencyKey,
+  startUpload,
+  uploadFile,
   waitUntilFinished,
   type ImportView,
 } from "./api.ts";
@@ -42,34 +43,6 @@ test("loadConfig falla con un mensaje claro si no hay config.json", async () => 
   fakeFetch(new Response("Not Found", { status: 404 }));
 
   await assert.rejects(loadConfig(), /config\.json/);
-});
-
-test("createImport manda el CSV como text/csv con la Idempotency-Key", async () => {
-  const fetchMock = fakeFetch(json({ id: "abc", status: "PENDING" }, 202));
-  const csv = "sku,nombre,precio\nA-1,Teclado,10\n";
-
-  const created = await createImport(API, csv, "k-1");
-
-  assert.deepEqual(created, { id: "abc", status: "PENDING" });
-  const [url, init] = fetchMock.mock.calls[0].arguments as [string, RequestInit];
-  assert.equal(url, "http://api/imports");
-  assert.equal(init.method, "POST");
-  assert.deepEqual(init.headers, {
-    "Content-Type": "text/csv",
-    "Idempotency-Key": "k-1",
-    "x-api-key": "cli_test",
-  });
-  assert.equal(init.body, csv);
-});
-
-test("createImport falla con el mensaje de la API", async () => {
-  fakeFetch(
-    json({ message: "Esa Idempotency-Key ya se usó con otro archivo", statusCode: 422 }, 422),
-  );
-
-  await assert.rejects(createImport(API, "x", "k-1"), {
-    message: "Esa Idempotency-Key ya se usó con otro archivo",
-  });
 });
 
 test("waitUntilFinished avisa de cada estado y para en DONE", async () => {
@@ -114,29 +87,6 @@ test("listRejected pide la página con limit y cursor y devuelve el nextCursor",
     fetchMock.mock.calls[0].arguments[0],
     "http://api/imports/abc/rejected?limit=2&cursor=c1",
   );
-});
-
-test("newIdempotencyKey funciona sin crypto.randomUUID, que no existe en una web servida por HTTP", () => {
-  mock.method(crypto, "randomUUID", () => {
-    throw new Error("crypto.randomUUID solo existe con HTTPS o en localhost");
-  });
-
-  const first = newIdempotencyKey();
-  const second = newIdempotencyKey();
-
-  assert.match(first, /^[0-9a-f]{32}$/);
-  assert.match(second, /^[0-9a-f]{32}$/);
-  assert.notEqual(first, second);
-});
-
-test("createImport rechaza un CSV de más de 5 MB sin llamar a la API", async () => {
-  const fetchMock = mock.method(globalThis, "fetch", async () => json({}));
-
-  await assert.rejects(
-    createImport(API, "x".repeat(5 * 1024 * 1024 + 1), "k-1"),
-    /5 MB/,
-  );
-  assert.equal(fetchMock.mock.callCount(), 0);
 });
 
 test("listImports pide la página del estado con limit y cursor", async () => {
@@ -184,4 +134,77 @@ test("un 429 de la puerta se explica: demasiadas peticiones", async () => {
   fakeFetch(json({ message: "Too Many Requests" }, 429));
 
   await assert.rejects(listImports(API), /Demasiadas peticiones/);
+});
+
+// El permiso de subida tal como lo da la API: a dónde subir y los campos firmados.
+const UPLOAD = {
+  url: "http://s3/csv-imports-dev",
+  fields: { key: "uploads/abc.csv", "Content-Type": "text/csv", Policy: "p" },
+  expiresAt: "2026-12-10T12:15:00.000Z",
+};
+
+test("startUpload pide el permiso con la clave", async () => {
+  const fetch = fakeFetch(json({ id: "abc", status: "AWAITING_UPLOAD", upload: UPLOAD }, 201));
+
+  assert.deepEqual(await startUpload(API), { id: "abc", status: "AWAITING_UPLOAD", upload: UPLOAD });
+  const [url, init] = fetch.mock.calls[0].arguments as [string, RequestInit];
+  assert.equal(url, "http://api/imports/uploads");
+  assert.equal(init.method, "POST");
+  assert.equal((init.headers as Record<string, string>)["x-api-key"], "cli_test");
+});
+
+test("uploadFile manda los campos y después el archivo, sin la clave de API", async () => {
+  const fetch = fakeFetch(new Response(null, { status: 204 }));
+
+  await uploadFile(UPLOAD, new Blob(["sku,nombre,precio\n"], { type: "text/csv" }));
+
+  const [url, init] = fetch.mock.calls[0].arguments as [string, RequestInit];
+  assert.equal(url, UPLOAD.url);
+  assert.equal(init.method, "POST");
+  // Sin cabeceras: ni la clave (S3 no la entiende) ni Content-Type (el navegador arma el multipart).
+  assert.equal(init.headers, undefined);
+  const fields = [...(init.body as FormData).keys()];
+  assert.deepEqual(fields, ["key", "Content-Type", "Policy", "file"]);
+});
+
+test("uploadFile rechaza un archivo de más de 10 MB sin subir nada", async () => {
+  const fetch = fakeFetch();
+  const big = new Blob([new Uint8Array(10 * 1024 * 1024 + 1)]);
+
+  await assert.rejects(uploadFile(UPLOAD, big), /pasa de 10 MB/);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("uploadFile explica un rechazo de S3", async () => {
+  fakeFetch(
+    new Response("<Error><Code>EntityTooLarge</Code></Error>", { status: 400 }),
+    new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }),
+  );
+
+  await assert.rejects(uploadFile(UPLOAD, new Blob(["x"])), /pasa de 10 MB/);
+  await assert.rejects(uploadFile(UPLOAD, new Blob(["x"])), /S3 rechazó la subida \(403: AccessDenied\)/);
+});
+
+test("importCsv no llama a la API si el archivo está vacío o pasa de 10 MB", async () => {
+  const fetch = fakeFetch();
+  const started: ImportView[] = [];
+
+  await assert.rejects(importCsv(API, new Blob([]), (item) => started.push(item)), /está vacío/);
+  const big = new Blob([new Uint8Array(10 * 1024 * 1024 + 1)]);
+  await assert.rejects(importCsv(API, big, (item) => started.push(item)), /pasa de 10 MB/);
+  // Sin llamar a la API: así no queda un import esperando un archivo que nunca llegará.
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(started, []);
+});
+
+test("importCsv pide el permiso, avisa del import y sube el archivo", async () => {
+  const fetch = fakeFetch(
+    json({ id: "abc", status: "AWAITING_UPLOAD", upload: UPLOAD }, 201),
+    new Response(null, { status: 204 }),
+  );
+  const started: ImportView[] = [];
+
+  assert.equal(await importCsv(API, new Blob(["x"]), (item) => started.push(item)), "abc");
+  assert.deepEqual(started, [{ id: "abc", status: "AWAITING_UPLOAD" }]);
+  assert.equal(fetch.mock.callCount(), 2);
 });

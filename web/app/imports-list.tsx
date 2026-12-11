@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { listImports, type Api, type ImportStatus, type ImportView } from "@/lib/api";
 
-const FILTERS: ImportStatus[] = ["PENDING", "PROCESSING", "DONE", "FAILED"];
+const FILTERS: ImportStatus[] = ["AWAITING_UPLOAD", "PENDING", "PROCESSING", "DONE", "FAILED"];
 const PAGE_SIZE = 20;
 
 type Props = {

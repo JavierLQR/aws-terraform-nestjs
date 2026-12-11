@@ -8,7 +8,8 @@ import { ENTITY } from './table';
 
 /**
  * El cartero: convierte los cambios de la tabla imports (su stream) en avisos.
- *   - Un import nuevo: un mensaje en la cola, para el worker.
+ *   - Un import listo (nuevo en PENDING, o que pasa a PENDING porque su archivo llegó a S3):
+ *     un mensaje en la cola, para el worker.
  *   - Un import que termina (DONE o FAILED): un evento de negocio en EventBridge.
  * Quien escribe en la tabla no avisa a nadie: si el cambio se guardó, el aviso sale,
  * aunque la API o el worker mueran justo después.
@@ -17,7 +18,7 @@ export async function relay(event: DynamoDBStreamEvent): Promise<void> {
   for (const record of event.Records) {
     const importId = record.dynamodb?.NewImage?.id?.S;
 
-    if (isNewImport(record)) {
+    if (isReadyImport(record)) {
       await sqs.send(
         new SendMessageCommand({
           QueueUrl: QUEUE_URL,
@@ -39,13 +40,20 @@ export async function relay(event: DynamoDBStreamEvent): Promise<void> {
   // eventos los deduplica por importId y tipo.
 }
 
-/** Un import recién creado en PENDING, que es como los crea la API. */
-function isNewImport(record: DynamoDBRecord): boolean {
+/**
+ * Un import que acaba de quedar en PENDING, listo para el worker: recién creado así (POST
+ * /imports con el CSV en el cuerpo) o que venía de AWAITING_UPLOAD porque su archivo llegó a S3
+ * (la subida directa). Un import que nace esperando su archivo aún no tiene nada que procesar.
+ */
+function isReadyImport(record: DynamoDBRecord): boolean {
   const item = record.dynamodb?.NewImage;
+  if (item?.entity?.S !== ENTITY.import || item.status?.S !== 'PENDING') {
+    return false;
+  }
   return (
-    record.eventName === 'INSERT' &&
-    item?.entity?.S === ENTITY.import &&
-    item.status?.S === 'PENDING'
+    record.eventName === 'INSERT' ||
+    (record.eventName === 'MODIFY' &&
+      record.dynamodb?.OldImage?.status?.S === 'AWAITING_UPLOAD')
   );
 }
 

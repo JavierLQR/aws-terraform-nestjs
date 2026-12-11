@@ -194,6 +194,15 @@ export const electroStore: ImportsStore = {
     return false;
   },
 
+  async markUploaded(id) {
+    // patch = update solo si existe, más nuestra condición; rechazado si no se cumple.
+    const result = await ImportEntity.patch({ id })
+      .set({ status: 'PENDING' })
+      .where(({ status }, { eq }) => eq(status, 'AWAITING_UPLOAD'))
+      .go({ returnOnConditionCheckFailure: 'all_old' });
+    return !result.rejected;
+  },
+
   async update(id, fields) {
     // Con true, una condición que falla no lanza error: solo marca rejected.
     const result = await ImportEntity.patch({ id })
@@ -202,8 +211,17 @@ export const electroStore: ImportsStore = {
     if (result.rejected) throw new ImportNotFoundError(id);
   },
 
-  async addRejectedRow(id, row) {
-    await RejectedRowEntity.put({ importId: id, ...row }).go();
+  async addRejectedRows(id, rows) {
+    // Con una lista, ElectroDB hace BatchWrite él solo (en lotes de 25) y devuelve lo que
+    // DynamoDB no procesó.
+    const { unprocessed } = await RejectedRowEntity.put(
+      rows.map((row) => ({ importId: id, ...row })),
+    ).go();
+    if (unprocessed.length > 0) {
+      throw new Error(
+        `DynamoDB no guardó ${unprocessed.length} filas rechazadas`,
+      );
+    }
   },
 
   async listRejected(id, { limit, cursor }) {

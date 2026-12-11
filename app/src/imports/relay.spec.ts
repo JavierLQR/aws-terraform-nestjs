@@ -74,6 +74,30 @@ describe('relay', () => {
     });
   });
 
+  it('encola el import que pasa de AWAITING_UPLOAD a PENDING: su archivo acaba de llegar a S3', async () => {
+    mockSend.mockResolvedValue({});
+
+    await relay(
+      streamEvent(
+        change('MODIFY', 'abc', status('PENDING'), status('AWAITING_UPLOAD')),
+      ),
+    );
+
+    expect(mockSend.mock.calls[0][0].input).toEqual({
+      QueueUrl: 'http://cola-de-prueba',
+      MessageBody: JSON.stringify({ importId: 'abc' }),
+    });
+  });
+
+  it('no encola un import que nace esperando su archivo', async () => {
+    await relay(
+      streamEvent(change('INSERT', 'abc', status('AWAITING_UPLOAD'))),
+    );
+
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
   it('publica ImportCompleted cuando un import pasa a DONE, con sus conteos', async () => {
     const done = {
       ...status('DONE'),

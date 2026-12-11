@@ -43,6 +43,12 @@ export class ImportsController {
     return this.imports.create(csv, clientId, idempotencyKey);
   }
 
+  // La subida directa: el CSV va de quien sube a S3, sin pasar por aquí. 201: se creó el import.
+  @Post('uploads')
+  startUpload(@ClientId() clientId: string) {
+    return this.imports.startUpload(clientId);
+  }
+
   @Get(':id')
   get(@Param('id') id: string, @ClientId() clientId: string) {
     return this.imports.get(id, clientId);

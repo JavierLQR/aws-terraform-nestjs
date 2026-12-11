@@ -96,3 +96,6 @@ export { webhookClient } from './webhooks/client';
 // ── Lambda del autorizador ─────────────────────────────────────
 // API Gateway la llama antes que a la API, con la clave del cliente (x-api-key).
 export { apiKeyAuthorizer } from './auth/authorizer';
+
+// ── Lambda de llegadas: S3 avisa de cada archivo subido directo ──
+export { fileArrived as arrivals } from './imports/arrivals';

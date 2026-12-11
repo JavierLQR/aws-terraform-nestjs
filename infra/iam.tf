@@ -85,12 +85,12 @@ resource "aws_iam_role_policy" "worker" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Action   = ["dynamodb:UpdateItem", "dynamodb:BatchWriteItem"] # rechazadas, por lotes
         Resource = aws_dynamodb_table.imports.arn
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
+        Action   = ["dynamodb:BatchWriteItem"] # los productos se guardan por lotes
         Resource = aws_dynamodb_table.products.arn
       },
       {
@@ -207,6 +207,32 @@ resource "aws_iam_role_policy" "webhook_client" {
         Resource = aws_sqs_queue.webhook_client_inbox.arn
       },
     ]
+  })
+}
+
+# ── Rol de la Lambda de llegadas ───────────────────────────────
+resource "aws_iam_role" "arrivals" {
+  name               = "imports-arrivals-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "arrivals_logs" {
+  role       = aws_iam_role.arrivals.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que puede tocar: el estado de un import en la tabla imports (de la espera a PENDING).
+resource "aws_iam_role_policy" "arrivals" {
+  name = "imports-arrivals-${local.environment}"
+  role = aws_iam_role.arrivals.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = aws_dynamodb_table.imports.arn
+    }]
   })
 }
 

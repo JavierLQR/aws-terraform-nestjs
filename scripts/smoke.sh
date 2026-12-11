@@ -85,6 +85,29 @@ done
 [ "$listed" = "$id" ] || { echo "La lista del cliente no trae su import (trae: ${listed:-nada})" >&2; exit 1; }
 echo "Lista: OK"
 
+# La subida directa: la API da un permiso firmado, el archivo va directo a S3 con un formulario
+# (los campos firmados primero, el archivo al final) y S3 avisa para que el import arranque.
+upload=$(curl -fsS -X POST "$API/imports/uploads" -H "x-api-key: $KEY")
+direct=$(field id <<<"$upload")
+form=()
+while IFS= read -r pair; do form+=(--form-string "$pair"); done < <(
+  node -e 'const { fields } = JSON.parse(require("fs").readFileSync(0, "utf8")).upload;
+    for (const [name, value] of Object.entries(fields)) console.log(`${name}=${value}`);' <<<"$upload"
+)
+code=$(curl -s -o /dev/null -w '%{http_code}' "${form[@]}" \
+  -F "file=@app/test/productos.csv;type=text/csv" "$(field upload.url <<<"$upload")")
+[ "$code" = 204 ] || { echo "S3 no aceptó la subida directa (HTTP $code)" >&2; exit 1; }
+status=""
+for _ in $(seq 1 30); do
+  status=$(curl -fsS -H "x-api-key: $KEY" "$API/imports/$direct" | field status)
+  case "$status" in
+    DONE | FAILED) break ;;
+  esac
+  sleep 2
+done
+[ "$status" = DONE ] || { echo "La subida directa no llegó a DONE (último estado: $status)" >&2; exit 1; }
+echo "Subida directa: OK"
+
 # La baja: después de dar de baja al cliente, su clave ya no abre la puerta (403).
 bash scripts/api-client.sh "$ENV" delete "$KEY" 2>/dev/null
 trap - EXIT

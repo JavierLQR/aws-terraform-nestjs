@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import {
   BadRequestException,
   Injectable,
@@ -7,7 +8,7 @@ import {
   UnprocessableEntityException,
 } from '@nestjs/common';
 
-import { BUCKET, IDEMPOTENCY_TABLE, s3 } from '../aws';
+import { BUCKET, IDEMPOTENCY_TABLE, s3, uploadsS3 } from '../aws';
 import { dynamoTable } from '../dynamo';
 import { InvalidCursorError, importsStore } from './imports.store';
 
@@ -15,6 +16,11 @@ import { InvalidCursorError, importsStore } from './imports.store';
 const KEY_TTL_SECONDS = 24 * 60 * 60;
 
 const idempotencyKeys = dynamoTable(IDEMPOTENCY_TABLE, ['idempotencyKey']);
+
+/** El tamaño máximo de una subida directa. Lo comprueba S3 con la política del permiso. */
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+/** Cuánto vale un permiso de subida. */
+const UPLOAD_EXPIRES_SECONDS = 15 * 60;
 
 @Injectable()
 export class ImportsService {
@@ -53,6 +59,41 @@ export class ImportsService {
    * El import, si es de ese cliente. El de otro cliente (o uno sin dueño, de antes del paso
    * 13) responde igual que uno que no existe: así no se confirma que ese id existe.
    */
+  /**
+   * La subida directa: crea un import que espera su archivo y un permiso firmado para subirlo a
+   * S3 sin pasar por la API. El permiso vale solo para ese archivo, solo CSV, hasta 10 MB y
+   * durante 15 minutos: lo comprueba S3. Cuando el archivo llega, S3 avisa a la Lambda de
+   * llegadas y el import arranca.
+   */
+  async startUpload(clientId: string) {
+    const id = randomUUID();
+    await importsStore.create({
+      id,
+      status: 'AWAITING_UPLOAD',
+      createdAt: new Date().toISOString(),
+      clientId,
+    });
+    // Firmar no habla con S3: solo arma el formulario y su firma.
+    const { url, fields } = await createPresignedPost(uploadsS3, {
+      Bucket: BUCKET,
+      Key: `uploads/${id}.csv`,
+      Conditions: [
+        ['content-length-range', 1, MAX_UPLOAD_BYTES],
+        ['eq', '$Content-Type', 'text/csv'],
+      ],
+      Fields: { 'Content-Type': 'text/csv' },
+      Expires: UPLOAD_EXPIRES_SECONDS,
+    });
+    const expiresAt = new Date(
+      Date.now() + UPLOAD_EXPIRES_SECONDS * 1000,
+    ).toISOString();
+    return {
+      id,
+      status: 'AWAITING_UPLOAD',
+      upload: { url, fields, expiresAt },
+    };
+  }
+
   async get(id: string, clientId: string) {
     const item = await importsStore.get(id);
     if (!item || item.clientId !== clientId) {

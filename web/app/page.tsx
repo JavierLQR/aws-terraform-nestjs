@@ -4,10 +4,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import {
-  createImport,
+  importCsv,
   listRejected,
   loadConfig,
-  newIdempotencyKey,
   waitUntilFinished,
   type Api,
   type ImportView,
@@ -93,11 +92,10 @@ export default function Home() {
     setRows([]);
     setNextCursor(undefined);
     return run(async () => {
-      // Una clave nueva por subida: si la red se corta y se reintenta, la API devuelve el
-      // mismo import en vez de crear otro.
-      const created = await createImport(api, await csvFile.text(), newIdempotencyKey());
-      setCurrent(created);
-      const finished = await waitUntilFinished(api, created.id, { onUpdate: setCurrent });
+      // La subida directa: la API da un permiso firmado y el archivo va del navegador a S3,
+      // sin pasar por la API. Cuando llega, S3 avisa y el import arranca.
+      const id = await importCsv(api, csvFile, setCurrent);
+      const finished = await waitUntilFinished(api, id, { onUpdate: setCurrent });
       setRefreshKey((key) => key + 1);
       if (finished.rejected) await loadRejected(api, finished.id);
     });
@@ -120,7 +118,7 @@ export default function Home() {
   return (
     <main>
       <h1>Importador de CSV</h1>
-      <p className="hint">Sube un CSV con las columnas sku, nombre y precio.</p>
+      <p className="hint">Sube un CSV con las columnas sku, nombre y precio (hasta 10 MB).</p>
 
       {apiUrl && !apiKey && (
         <form
@@ -205,6 +203,10 @@ export default function Home() {
       {current && rows.length > 0 && (
         <section>
           <h2>Filas rechazadas</h2>
+          {/* El worker guarda como mucho las primeras 1 000 (el conteo de arriba es el total). */}
+          {(current.rejected ?? 0) > 1000 && (
+            <p className="hint">Se guardan las primeras 1 000 de {current.rejected}.</p>
+          )}
           <table>
             <thead>
               <tr>
