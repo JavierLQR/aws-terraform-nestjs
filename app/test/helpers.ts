@@ -77,6 +77,11 @@ export function newImportId(): string {
   return id;
 }
 
+/** Un cliente nuevo para una prueba: así sus listas solo tienen lo que esa prueba crea. */
+export function newClientId(): string {
+  return `c-${randomUUID().slice(0, 8)}`;
+}
+
 /** Un sku único, para no chocar con otras ejecuciones. */
 export function uniqueSku(): string {
   const sku = `TEST-${randomUUID()}`;
@@ -87,16 +92,18 @@ export function uniqueSku(): string {
 /**
  * Crea solo el registro del import. Por defecto en PROCESSING, "ya tomado": así el relay
  * no lo encola y el test decide qué hacer con él. En PENDING, el sistema desplegado lo
- * procesa solo, como uno que llega por la API.
+ * procesa solo, como uno que llega por la API. Es del cliente `tests`, el de givenApiClient;
+ * con null, no tiene dueño, como los de antes del paso 13.
  */
 export async function givenImportRecord(
   status = 'PROCESSING',
   id = newImportId(),
+  clientId: string | null = 'tests',
 ): Promise<string> {
   await db.send(
     new PutCommand({
       TableName: IMPORTS_TABLE,
-      Item: importItem(id, { status }),
+      Item: importItem(id, { status, ...(clientId && { clientId }) }),
     }),
   );
   return id;
@@ -120,18 +127,20 @@ export async function givenImport(
 }
 
 /**
- * Guarda un import con ese estado y esa fecha de creación, así que sale en las listas (los
- * índices). Nunca en PENDING: el cartero lo encolaría y el worker intentaría procesarlo.
+ * Guarda un import de ese cliente con ese estado y esa fecha de creación, así que sale en sus
+ * listas (los índices). Nunca en PENDING: el cartero lo encolaría y el worker intentaría
+ * procesarlo.
  */
 export async function givenListedImport(
   status: string,
   createdAt: string,
+  clientId = 'tests',
 ): Promise<string> {
   const id = newImportId();
   await db.send(
     new PutCommand({
       TableName: IMPORTS_TABLE,
-      Item: importItem(id, { status, createdAt }),
+      Item: importItem(id, { status, createdAt, clientId }),
     }),
   );
   return id;

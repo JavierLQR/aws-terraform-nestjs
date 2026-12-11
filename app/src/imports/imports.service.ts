@@ -20,11 +20,12 @@ const idempotencyKeys = dynamoTable(IDEMPOTENCY_TABLE, ['idempotencyKey']);
 export class ImportsService {
   /**
    * Crea un import. Con Idempotency-Key, un reintento devuelve el mismo import en vez de
-   * crear otro: repite estos mismos pasos, y todos se pueden repetir sin hacer daño.
+   * crear otro: repite estos mismos pasos, y todos se pueden repetir sin hacer daño. Cada
+   * cliente tiene sus propias claves: se guardan con el cliente delante.
    */
   async create(csv: string, clientId: string, idempotencyKey?: string) {
     const id = idempotencyKey
-      ? await this.reserveKey(idempotencyKey, csv)
+      ? await this.reserveKey(`${clientId}#${idempotencyKey}`, csv)
       : randomUUID();
 
     // 1. El archivo tal cual, a S3. Un reintento lo sobrescribe con el mismo contenido.
@@ -48,23 +49,39 @@ export class ImportsService {
     return { id, status: result.created ? 'PENDING' : result.status };
   }
 
-  async get(id: string) {
+  /**
+   * El import, si es de ese cliente. El de otro cliente (o uno sin dueño, de antes del paso
+   * 13) responde igual que uno que no existe: así no se confirma que ese id existe.
+   */
+  async get(id: string, clientId: string) {
     const item = await importsStore.get(id);
-    if (!item) throw new NotFoundException(`No existe el import ${id}`);
+    if (!item || item.clientId !== clientId) {
+      throw new NotFoundException(`No existe el import ${id}`);
+    }
     return item;
   }
 
-  /** Imports del más nuevo al más viejo, todos o solo los de un estado, por páginas. */
-  listImports(status: string | undefined, limit: number, cursor?: string) {
+  /** Los imports de ese cliente, del más nuevo al más viejo, todos o los de un estado, por páginas. */
+  listImports(
+    clientId: string,
+    status: string | undefined,
+    limit: number,
+    cursor?: string,
+  ) {
     return badCursorAs400(
-      importsStore.list({ status, limit, cursor }),
+      importsStore.list({ clientId, status, limit, cursor }),
       'cursor inválido para esta lista',
     );
   }
 
   /** Las filas rechazadas de un import, en orden de línea y por páginas. */
-  async listRejected(id: string, limit: number, cursor?: string) {
-    await this.get(id); // 404 si el import no existe
+  async listRejected(
+    id: string,
+    clientId: string,
+    limit: number,
+    cursor?: string,
+  ) {
+    await this.get(id, clientId); // 404 si no existe o es de otro cliente
     return badCursorAs400(
       importsStore.listRejected(id, { limit, cursor }),
       'cursor inválido',

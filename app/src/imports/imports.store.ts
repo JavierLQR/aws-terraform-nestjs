@@ -31,17 +31,18 @@ export type ImportRecord = {
 export type Page<T> = { items: T[]; nextCursor?: string };
 
 export type ImportsStore = {
-  /** Guarda un import nuevo. Si ese id ya existe, no lo toca y dice en qué estado está. */
+  /** Guarda un import nuevo de ese cliente. Si ese id ya existe, no lo toca y dice en qué estado está. */
   create(item: {
     id: string;
     status: string;
     createdAt: string;
-    clientId?: string;
+    clientId: string;
   }): Promise<{ created: true } | { created: false; status: string }>;
   /** El import sin sus claves internas, o undefined si no existe. */
   get(id: string): Promise<ImportRecord | undefined>;
-  /** Imports del más nuevo al más viejo, todos o solo los de un estado, por páginas. */
+  /** Los imports de un cliente, del más nuevo al más viejo, todos o los de un estado, por páginas. */
   list(options: {
+    clientId: string;
     status?: string;
     limit: number;
     cursor?: string;
@@ -113,9 +114,9 @@ const toPage = <T>(
 
 export const importsStore: ImportsStore = {
   async create({ id, status, createdAt, clientId }) {
-    // Sin cliente, el campo no se guarda: DynamoDB no acepta valores undefined.
+    // importItem le añade la etiqueta de las listas (clientCreatedAt).
     const existing = await imports.putNew(
-      importItem(id, { status, createdAt, ...(clientId && { clientId }) }),
+      importItem(id, { status, createdAt, clientId }),
     );
     return existing
       ? { created: false, status: existing.status as string }
@@ -127,12 +128,14 @@ export const importsStore: ImportsStore = {
     return item && toImportRecord(item);
   },
 
-  async list({ status, limit, cursor }) {
+  async list({ clientId, status, limit, cursor }) {
     const startKey =
-      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+      cursor === undefined
+        ? undefined
+        : decodeImportsCursor(cursor, clientId, status);
     if (cursor !== undefined && !startKey) throw new InvalidCursorError();
     const { items, lastKey } = await imports.queryPage({
-      ...importsQuery(status),
+      ...importsQuery(clientId, status),
       newestFirst: true,
       limit,
       startKey,

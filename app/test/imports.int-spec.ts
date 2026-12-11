@@ -17,6 +17,8 @@ import {
   givenImportRecord,
   givenListedImport,
   givenRejectedRows,
+  newClientId,
+  newImportId,
   takeEvent,
   trackIdempotencyKey,
   trackImport,
@@ -46,24 +48,29 @@ async function waitUntilProcessed(id: string) {
 // La clave de API de un cliente de prueba: la API la pide en cada llamada (x-api-key).
 let apiKey = '';
 
-/** fetch con la clave del cliente de prueba. Las pruebas de "sin clave" usan fetch a secas. */
-const apiFetch = (input: string, init: RequestInit = {}) =>
+/** fetch como el cliente de esa clave. */
+const fetchAs = (key: string, input: string, init: RequestInit = {}) =>
   fetch(input, {
     ...init,
     headers: {
-      'x-api-key': apiKey,
+      'x-api-key': key,
       ...(init.headers as Record<string, string>),
     },
   });
+
+/** fetch con la clave del cliente de prueba. Las pruebas de "sin clave" usan fetch a secas. */
+const apiFetch = (input: string, init: RequestInit = {}) =>
+  fetchAs(apiKey, input, init);
 
 /** Pide la lista hasta que cumple la condición: el índice se pone al día un instante después. */
 async function listUntil(
   url: string,
   ready: (page: ImportsPage) => boolean,
+  key = apiKey,
 ): Promise<ImportsPage> {
   let page: ImportsPage = { items: [] };
   for (let attempt = 0; attempt < 20; attempt++) {
-    page = (await (await apiFetch(url)).json()) as ImportsPage;
+    page = (await (await fetchAs(key, url)).json()) as ImportsPage;
     if (ready(page)) return page;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
@@ -128,7 +135,7 @@ describe('imports (contra LocalStack)', () => {
 
   it('POST con la misma Idempotency-Key devuelve el mismo import en vez de crear otro', async () => {
     const key = randomUUID();
-    trackIdempotencyKey(key);
+    trackIdempotencyKey(`tests#${key}`); // se guarda con el cliente delante
     const csv = `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`;
     const post = () =>
       apiFetch(`${url}/imports`, {
@@ -183,7 +190,7 @@ describe('imports (contra LocalStack)', () => {
 
   it('la misma Idempotency-Key con otro archivo responde 422', async () => {
     const key = randomUUID();
-    trackIdempotencyKey(key);
+    trackIdempotencyKey(`tests#${key}`); // se guarda con el cliente delante
     const post = (body: string) =>
       apiFetch(`${url}/imports`, {
         method: 'POST',
@@ -219,7 +226,11 @@ describe('imports (contra LocalStack)', () => {
     const response = await apiFetch(`${url}/imports/${id}`);
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ id, status: 'PROCESSING' });
+    expect(await response.json()).toEqual({
+      id,
+      status: 'PROCESSING',
+      clientId: 'tests',
+    });
   });
 
   it('GET /imports?status=FAILED devuelve los de ese estado, del más nuevo al más viejo, por páginas', async () => {
@@ -338,6 +349,80 @@ describe('imports (contra LocalStack)', () => {
     expect(response.status).toBe(404);
   });
 
+  it('un import subido sale en la lista de su cliente y no en la de otro', async () => {
+    const mine = await givenApiClient(newClientId());
+    const other = await givenApiClient(newClientId());
+    const response = await fetchAs(mine, `${url}/imports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/csv' },
+      body: `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+    });
+    const { id } = (await response.json()) as ImportResponse;
+    trackImport(id);
+
+    const page = await listUntil(
+      `${url}/imports`,
+      (listed) => listed.items.length > 0,
+      mine,
+    );
+    expect(page.items.map((item) => item.id)).toEqual([id]);
+    // Ya está en el índice (su cliente lo ve): la lista vacía del otro significa algo.
+    const others = (await (
+      await fetchAs(other, `${url}/imports`)
+    ).json()) as ImportsPage;
+    expect(others.items).toEqual([]);
+  });
+
+  it('GET /imports/:id de otro cliente responde 404, igual que si no existiera', async () => {
+    const id = await givenImportRecord('PROCESSING', newImportId(), 'otro');
+
+    const response = await apiFetch(`${url}/imports/${id}`);
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      message: `No existe el import ${id}`,
+    });
+  });
+
+  it('GET /imports/:id de un import sin dueño responde 404', async () => {
+    const id = await givenImportRecord('DONE', newImportId(), null);
+
+    expect((await apiFetch(`${url}/imports/${id}`)).status).toBe(404);
+  });
+
+  it('GET /imports/:id/rejected de otro cliente responde 404', async () => {
+    const id = await givenImportRecord('DONE', newImportId(), 'otro');
+    await givenRejectedRows(id, [
+      { line: 2, raw: 'A-001,,10', reason: 'falta el nombre' },
+    ]);
+
+    expect((await apiFetch(`${url}/imports/${id}/rejected`)).status).toBe(404);
+  });
+
+  it('la misma Idempotency-Key en dos clientes crea dos imports distintos', async () => {
+    const otherClient = newClientId();
+    const otherKey = await givenApiClient(otherClient);
+    const key = randomUUID();
+    trackIdempotencyKey(`tests#${key}`);
+    trackIdempotencyKey(`${otherClient}#${key}`);
+    const post = (as: string) =>
+      fetchAs(as, `${url}/imports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/csv', 'Idempotency-Key': key },
+        body: `sku,nombre,precio\n${uniqueSku()},Teclado,10\n`,
+      });
+
+    // Cada uno con su archivo: entre clientes distintos no es "otro archivo con la misma clave".
+    const responses = [await post(apiKey), await post(otherKey)];
+    const bodies = (await Promise.all(
+      responses.map((response) => response.json()),
+    )) as ImportResponse[];
+    for (const { id } of bodies) if (id) trackImport(id);
+
+    expect(responses.map((response) => response.status)).toEqual([202, 202]);
+    expect(bodies[0].id).not.toBe(bodies[1].id);
+  });
+
   it.each([
     [
       'sin Content-Type: text/csv',
@@ -411,8 +496,9 @@ describe('imports (contra LocalStack)', () => {
     ).json()) as { id: string };
     trackImport(created.id);
 
+    // Lo lee quien lo subió: para cualquier otro cliente ese import no existe.
     const record = (await (
-      await apiFetch(`${url}/imports/${created.id}`)
+      await fetchAs(acmeKey, `${url}/imports/${created.id}`)
     ).json()) as Record<string, unknown>;
     expect(record).toMatchObject({ id: created.id, clientId: 'acme' });
   });

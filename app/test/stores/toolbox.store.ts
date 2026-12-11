@@ -23,6 +23,7 @@ import {
 import {
   ENTITY,
   INDEX,
+  clientCreatedAt,
   decodeImportsCursor,
   decodeRejectedCursor,
   encodeCursor,
@@ -35,33 +36,46 @@ const ImportsTable = new Table({
   partitionKey: { name: 'PK', type: 'string' },
   sortKey: { name: 'SK', type: 'string' },
   indexes: {
-    [INDEX.byStatus]: {
+    [INDEX.byClientStatus]: {
       type: 'global',
       partitionKey: { name: 'status', type: 'string' },
-      sortKey: { name: 'createdAt', type: 'string' },
+      sortKey: { name: 'clientCreatedAt', type: 'string' },
     },
-    [INDEX.byDate]: {
+    [INDEX.byClientDate]: {
       type: 'global',
       partitionKey: { name: 'entity', type: 'string' },
-      sortKey: { name: 'createdAt', type: 'string' },
+      sortKey: { name: 'clientCreatedAt', type: 'string' },
     },
   },
   // Toolbox etiqueta cada item con el nombre de su entidad: que lo guarde en nuestro `entity`.
   entityAttributeSavedAs: 'entity',
 });
 
+const importFields = item({
+  id: string().key(),
+  status: string(),
+  createdAt: string().optional(),
+  total: number().optional(),
+  imported: number().optional(),
+  rejected: number().optional(),
+  error: string().optional(),
+  clientId: string().optional(),
+});
+
 const ImportEntity = new Entity({
   name: ENTITY.import,
   table: ImportsTable,
-  schema: item({
-    id: string().key(),
-    status: string(),
-    createdAt: string().optional(),
-    total: number().optional(),
-    imported: number().optional(),
-    rejected: number().optional(),
-    error: string().optional(),
-    clientId: string().optional(),
+  schema: importFields.and({
+    // La etiqueta de orden de las listas (table.ts): sale del cliente y la fecha al guardar, y
+    // no se lee. Sin alguno de los dos no se guarda, y el import no sale en las listas.
+    clientCreatedAt: string()
+      .optional()
+      .hidden()
+      .link<typeof importFields>(({ clientId, createdAt }) =>
+        clientId && createdAt
+          ? clientCreatedAt(clientId, createdAt)
+          : undefined,
+      ),
   }),
   // Las claves salen del id, como en table.ts; el id también se guarda como atributo.
   computeKey: ({ id }) => importKey(id),
@@ -118,19 +132,31 @@ export const toolboxStore: ImportsStore = {
     return Item;
   },
 
-  async list({ status, limit, cursor }) {
+  async list({ clientId, status, limit, cursor }) {
     const startKey =
-      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+      cursor === undefined
+        ? undefined
+        : decodeImportsCursor(cursor, clientId, status);
     if (cursor !== undefined && !startKey) throw new InvalidCursorError();
     // La entidad y las opciones primero: así Toolbox sabe el tipo de los items en las dos ramas.
     const command = ImportsTable.build(QueryCommand)
       .entities(ImportEntity)
       .options({ reverse: true, limit, exclusiveStartKey: startKey });
-    // Con estado, el índice by-status; sin él, by-date, donde están todos (entity = Import).
+    // Con estado, el índice by-client-status; sin él, by-client-date, donde están todos
+    // (entity = Import). En los dos, solo las etiquetas de ese cliente.
+    const range = { beginsWith: `${clientId}#` };
     const { Items = [], LastEvaluatedKey } = await (
       status === undefined
-        ? command.query({ index: INDEX.byDate, partition: ENTITY.import })
-        : command.query({ index: INDEX.byStatus, partition: status })
+        ? command.query({
+            index: INDEX.byClientDate,
+            partition: ENTITY.import,
+            range,
+          })
+        : command.query({
+            index: INDEX.byClientStatus,
+            partition: status,
+            range,
+          })
     ).send();
     return {
       items: Items,

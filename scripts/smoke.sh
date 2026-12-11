@@ -72,6 +72,19 @@ for _ in $(seq 1 30); do
 done
 [ "$status" = DONE ] || { echo "El import no llegó a DONE (último estado: $status)" >&2; exit 1; }
 
+# La lista del cliente (índice by-client-date): su único import es el de arriba. Si el código
+# desplegado no sabe usar los índices de la tabla (por ejemplo, tras volver a una versión
+# anterior a esta infra), falla aquí en vez de dar el entorno por sano. El índice se pone al
+# día un instante después, así que se reintenta unos segundos.
+listed=""
+for _ in $(seq 1 10); do
+  listed=$(curl -fsS -H "x-api-key: $KEY" "$API/imports?limit=1" | field 'items[0]?.id' 2>/dev/null) || listed=""
+  [ "$listed" = "$id" ] && break
+  sleep 1
+done
+[ "$listed" = "$id" ] || { echo "La lista del cliente no trae su import (trae: ${listed:-nada})" >&2; exit 1; }
+echo "Lista: OK"
+
 # La baja: después de dar de baja al cliente, su clave ya no abre la puerta (403).
 bash scripts/api-client.sh "$ENV" delete "$KEY" 2>/dev/null
 trap - EXIT

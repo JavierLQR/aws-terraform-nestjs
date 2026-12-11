@@ -44,21 +44,25 @@ export class ImportsController {
   }
 
   @Get(':id')
-  get(@Param('id') id: string) {
-    return this.imports.get(id);
+  get(@Param('id') id: string, @ClientId() clientId: string) {
+    return this.imports.get(id, clientId);
   }
 
   // Los parámetros los valida el DTO (imports.query.ts), con el ValidationPipe de createApp.
   @Get()
-  list(@Query() { status, limit = 20, cursor }: ListImportsQuery) {
-    return this.imports.listImports(status, limit, cursor);
+  list(
+    @Query() { status, limit = 20, cursor }: ListImportsQuery,
+    @ClientId() clientId: string, // solo los suyos
+  ) {
+    return this.imports.listImports(clientId, status, limit, cursor);
   }
 
   @Get(':id/rejected')
   rejected(
     @Param('id') id: string,
     @Query() { limit = 50, cursor }: PageQuery,
+    @ClientId() clientId: string,
   ) {
-    return this.imports.listRejected(id, limit, cursor);
+    return this.imports.listRejected(id, clientId, limit, cursor);
   }
 }

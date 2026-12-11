@@ -16,6 +16,7 @@ import {
   getItem,
   givenListedImport,
   givenRejectedRows,
+  newClientId,
   newImportId,
 } from './helpers';
 import { electroStore } from './stores/electrodb.store';
@@ -75,16 +76,27 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
       status: 'DONE',
       createdAt,
       clientId: 'acme',
+      clientCreatedAt: `acme#${createdAt}`,
     });
   });
 
   it('create con un id que ya existe no lo pisa y devuelve el estado que tiene', async () => {
     const id = newImportId();
     const [first, second] = futureDates(2);
-    await store.create({ id, status: 'DONE', createdAt: first });
+    await store.create({
+      id,
+      status: 'DONE',
+      createdAt: first,
+      clientId: 'acme',
+    });
 
     expect(
-      await store.create({ id, status: 'FAILED', createdAt: second }),
+      await store.create({
+        id,
+        status: 'FAILED',
+        createdAt: second,
+        clientId: 'acme',
+      }),
     ).toEqual({ created: false, status: 'DONE' });
     expect(await store.get(id)).toMatchObject({
       status: 'DONE',
@@ -96,7 +108,12 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
     const [createdAt] = futureDates(1);
     const id = await givenListedImport('FAILED', createdAt);
 
-    expect(await store.get(id)).toEqual({ id, status: 'FAILED', createdAt });
+    expect(await store.get(id)).toEqual({
+      id,
+      status: 'FAILED',
+      createdAt,
+      clientId: 'tests',
+    });
     expect(await store.get(newImportId())).toBeUndefined();
   });
 
@@ -107,24 +124,41 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
       newImportId(),
       newImportId(),
     ];
-    await store.create({ id: oldest, status: 'FAILED', createdAt: t1 });
-    await store.create({ id: middle, status: 'FAILED', createdAt: t2 });
-    await store.create({ id: newest, status: 'FAILED', createdAt: t3 });
+    const client = newClientId();
+    await store.create({
+      id: oldest,
+      status: 'FAILED',
+      createdAt: t1,
+      clientId: client,
+    });
+    await store.create({
+      id: middle,
+      status: 'FAILED',
+      createdAt: t2,
+      clientId: client,
+    });
+    await store.create({
+      id: newest,
+      status: 'FAILED',
+      createdAt: t3,
+      clientId: client,
+    });
 
     const page1 = await listUntil(
       store,
-      { status: 'FAILED', limit: 2 },
+      { clientId: client, status: 'FAILED', limit: 2 },
       (page) => page.items[0]?.id === newest,
     );
     expect(ids(page1)).toEqual([newest, middle]);
     expect(page1.nextCursor).toEqual(expect.any(String));
 
     const page2 = await store.list({
+      clientId: client,
       status: 'FAILED',
       limit: 2,
       cursor: page1.nextCursor,
     });
-    expect(page2.items[0]?.id).toBe(oldest);
+    expect(ids(page2)).toEqual([oldest]);
   });
 
   it('list sin estado devuelve todos los estados, del más nuevo al más viejo', async () => {
@@ -134,44 +168,154 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
       newImportId(),
       newImportId(),
     ];
-    await store.create({ id: done, status: 'DONE', createdAt: t1 });
-    await store.create({ id: failed, status: 'FAILED', createdAt: t2 });
-    await store.create({ id: processing, status: 'PROCESSING', createdAt: t3 });
-    const mine = (page: Page<ImportRecord>) =>
-      ids(page).filter((id) => [done, failed, processing].includes(id));
+    const client = newClientId();
+    await store.create({
+      id: done,
+      status: 'DONE',
+      createdAt: t1,
+      clientId: client,
+    });
+    await store.create({
+      id: failed,
+      status: 'FAILED',
+      createdAt: t2,
+      clientId: client,
+    });
+    await store.create({
+      id: processing,
+      status: 'PROCESSING',
+      createdAt: t3,
+      clientId: client,
+    });
 
     const page = await listUntil(
       store,
-      { limit: 100 },
-      (p) => mine(p).length === 3,
+      { clientId: client, limit: 100 },
+      (p) => p.items.length === 3,
     );
 
-    expect(mine(page)).toEqual([processing, failed, done]);
+    expect(ids(page)).toEqual([processing, failed, done]);
   });
 
   it('list rechaza un cursor de otra lista', async () => {
     const [t1, t2] = futureDates(2);
     const newest = newImportId();
-    await store.create({ id: newImportId(), status: 'FAILED', createdAt: t1 });
-    await store.create({ id: newest, status: 'FAILED', createdAt: t2 });
+    const client = newClientId();
+    await store.create({
+      id: newImportId(),
+      status: 'FAILED',
+      createdAt: t1,
+      clientId: client,
+    });
+    await store.create({
+      id: newest,
+      status: 'FAILED',
+      createdAt: t2,
+      clientId: client,
+    });
     const page = await listUntil(
       store,
-      { status: 'FAILED', limit: 1 },
+      { clientId: client, status: 'FAILED', limit: 1 },
       (p) => p.items[0]?.id === newest,
     );
 
     await expect(
-      store.list({ status: 'DONE', limit: 1, cursor: page.nextCursor }),
+      store.list({
+        clientId: client,
+        status: 'DONE',
+        limit: 1,
+        cursor: page.nextCursor,
+      }),
     ).rejects.toBeInstanceOf(InvalidCursorError);
     await expect(
-      store.list({ limit: 1, cursor: 'basura' }),
+      store.list({ clientId: client, limit: 1, cursor: 'basura' }),
+    ).rejects.toBeInstanceOf(InvalidCursorError);
+  });
+
+  it('list solo trae los imports de ese cliente, aunque otro empiece por el mismo nombre', async () => {
+    const client = newClientId();
+    const neighbour = `${client}-sur`;
+    const [t1, t2] = futureDates(2);
+    const [mine, theirs] = [newImportId(), newImportId()];
+    await store.create({
+      id: mine,
+      status: 'FAILED',
+      createdAt: t1,
+      clientId: client,
+    });
+    await store.create({
+      id: theirs,
+      status: 'FAILED',
+      createdAt: t2,
+      clientId: neighbour,
+    });
+    // Primero se espera a que el del vecino esté en el índice: así su ausencia significa algo.
+    await listUntil(store, { clientId: neighbour, limit: 10 }, (p) =>
+      ids(p).includes(theirs),
+    );
+
+    expect(
+      ids(await store.list({ clientId: client, status: 'FAILED', limit: 10 })),
+    ).toEqual([mine]);
+    expect(ids(await store.list({ clientId: client, limit: 10 }))).toEqual([
+      mine,
+    ]);
+  });
+
+  it('list rechaza un cursor de la lista de otro cliente', async () => {
+    const [mine, other] = [newClientId(), newClientId()];
+    const [t1, t2, t3, t4] = futureDates(4);
+    const newest = newImportId();
+    await store.create({
+      id: newImportId(),
+      status: 'FAILED',
+      createdAt: t1,
+      clientId: mine,
+    });
+    await store.create({
+      id: newest,
+      status: 'FAILED',
+      createdAt: t2,
+      clientId: mine,
+    });
+    await store.create({
+      id: newImportId(),
+      status: 'FAILED',
+      createdAt: t3,
+      clientId: other,
+    });
+    await store.create({
+      id: newImportId(),
+      status: 'FAILED',
+      createdAt: t4,
+      clientId: other,
+    });
+    const page = await listUntil(
+      store,
+      { clientId: mine, status: 'FAILED', limit: 1 },
+      (p) => p.items[0]?.id === newest,
+    );
+
+    // El cursor apunta dentro de la lista de mine: con otro cliente no vale.
+    await expect(
+      store.list({
+        clientId: other,
+        status: 'FAILED',
+        limit: 1,
+        cursor: page.nextCursor,
+      }),
     ).rejects.toBeInstanceOf(InvalidCursorError);
   });
 
   it('claim deja el import en PROCESSING; con el import terminado devuelve false; sin import, lanza error', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
-    await store.create({ id, status: 'PROCESSING', createdAt });
+    await store.create({
+      id,
+      status: 'PROCESSING',
+      createdAt,
+      clientId: 'acme',
+    });
 
     expect(await store.claim(id)).toBe(true);
     expect(await store.get(id)).toMatchObject({ status: 'PROCESSING' });
@@ -187,10 +331,17 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
   it('ante un conflicto basta una petición: lo que había llega en la misma respuesta', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
-    await store.create({ id, status: 'DONE', createdAt });
+    await store.create({ id, status: 'DONE', createdAt, clientId: 'acme' });
     const sends = jest.spyOn(db, 'send');
     try {
-      expect(await store.create({ id, status: 'FAILED', createdAt })).toEqual({
+      expect(
+        await store.create({
+          id,
+          status: 'FAILED',
+          createdAt,
+          clientId: 'acme',
+        }),
+      ).toEqual({
         created: false,
         status: 'DONE',
       });
@@ -207,7 +358,12 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
   it('update cambia los campos; con un import que no existe lanza error y no crea nada', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
-    await store.create({ id, status: 'PROCESSING', createdAt });
+    await store.create({
+      id,
+      status: 'PROCESSING',
+      createdAt,
+      clientId: 'acme',
+    });
 
     await store.update(id, {
       status: 'DONE',
@@ -220,6 +376,7 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
       id,
       status: 'DONE',
       createdAt,
+      clientId: 'acme',
       total: 3,
       imported: 2,
       rejected: 1,
@@ -234,7 +391,7 @@ describe.each(STORES)('%s (contra LocalStack)', (_name, store) => {
   it('addRejectedRow guarda cada fila con la forma de siempre, y listRejected las da en orden de línea, por páginas', async () => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
-    await store.create({ id, status: 'DONE', createdAt });
+    await store.create({ id, status: 'DONE', createdAt, clientId: 'acme' });
 
     for (const line of [12, 3, 7]) await store.addRejectedRow(id, row(line));
 
@@ -274,14 +431,19 @@ describe.each(STORES)('lo que escribe %s', (_writer, writer) => {
   it.each(STORES)('lo lee %s exactamente igual', async (_reader, reader) => {
     const id = newImportId();
     const [createdAt] = futureDates(1);
-    await writer.create({ id, status: 'DONE', createdAt });
+    await writer.create({ id, status: 'DONE', createdAt, clientId: 'acme' });
     await writer.update(id, { total: 2, imported: 1, rejected: 1 });
     await writer.addRejectedRow(id, row(4));
 
+    // Todas escriben la misma etiqueta de orden: comparten los índices de las listas.
+    expect(await getImport(id)).toMatchObject({
+      clientCreatedAt: `acme#${createdAt}`,
+    });
     expect(await reader.get(id)).toEqual({
       id,
       status: 'DONE',
       createdAt,
+      clientId: 'acme',
       total: 2,
       imported: 1,
       rejected: 1,
