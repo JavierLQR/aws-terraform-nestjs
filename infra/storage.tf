@@ -43,7 +43,7 @@ resource "aws_dynamodb_table" "imports" {
   }
 
   attribute {
-    name = "createdAt"
+    name = "clientCreatedAt"
     type = "S"
   }
 
@@ -52,15 +52,23 @@ resource "aws_dynamodb_table" "imports" {
     type = "S"
   }
 
-  # Dos índices para listar imports del más nuevo al más viejo (GET /imports): por estado, o
-  # todos. Son dispersos: solo entran los items que tienen las dos claves del índice, así que
-  # las filas rechazadas (sin status ni createdAt) se quedan fuera. Añadirlos no reemplaza la
-  # tabla: DynamoDB los construye en caliente. Sus lecturas son eventualmente consistentes:
-  # un import recién creado puede tardar un instante en aparecer.
+  # Dos índices para listar los imports de un cliente del más nuevo al más viejo (GET /imports):
+  # por estado, o todos. Ordenan por clientCreatedAt = "<cliente>#<fecha>": con el cliente
+  # delante, los de cada uno quedan juntos y en orden, y la lista pide "empieza por acme#".
+  # Esa etiqueta se escribe al crear el import y no cambia; cuando cambia el estado, DynamoDB
+  # mueve el import de partición solo. Son dispersos: solo entran los items con las dos claves
+  # (no las filas rechazadas, ni las claves de API, ni los imports anteriores a este paso).
+  # Llevan otro nombre que los de antes (by-status y by-date) porque DynamoDB no deja cambiar la
+  # clave de un índice: se borran los viejos y se crean estos, sin reemplazar la tabla. Sus
+  # lecturas son eventualmente consistentes: un import recién creado puede tardar un instante.
   # ponytail: los dos concentran las escrituras en pocas particiones (4 estados, una sola para
-  # "Todos"); sobra aquí, y a gran escala se reparte la clave (por ejemplo, por día)
+  # "Todos"); sobra aquí, y a gran escala el cliente iría en la partición
+  # ponytail: volver a una versión anterior a este paso (deploy.sh prod <commit viejo>) pone
+  # código que busca by-status y by-date sobre esta tabla: la lista daría 500, y la prueba de
+  # humo lo detecta. Hace falta aplicar también el Terraform de ese commit. En AWS real se haría
+  # en dos entregas: primero los índices nuevos sin borrar los viejos, después el borrado
   global_secondary_index {
-    name            = "by-status"
+    name            = "by-client-status"
     projection_type = "ALL"
 
     key_schema {
@@ -69,13 +77,13 @@ resource "aws_dynamodb_table" "imports" {
     }
 
     key_schema {
-      attribute_name = "createdAt"
+      attribute_name = "clientCreatedAt"
       key_type       = "RANGE"
     }
   }
 
   global_secondary_index {
-    name            = "by-date"
+    name            = "by-client-date"
     projection_type = "ALL"
 
     key_schema {
@@ -84,7 +92,7 @@ resource "aws_dynamodb_table" "imports" {
     }
 
     key_schema {
-      attribute_name = "createdAt"
+      attribute_name = "clientCreatedAt"
       key_type       = "RANGE"
     }
   }

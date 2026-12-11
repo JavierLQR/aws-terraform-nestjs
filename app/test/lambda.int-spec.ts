@@ -12,6 +12,7 @@ import {
   cleanup,
   getImport,
   givenImport,
+  givenApiClient,
   givenImportRecord,
   newImportId,
   takeEvent,
@@ -41,13 +42,21 @@ function sqsRecord(messageId: string, body: string, attempt = 1): SQSRecord {
 const sqsEvent = (...records: SQSRecord[]): SQSEvent => ({ Records: records });
 
 /** Una petición HTTP tal como la entrega API Gateway (REST, integración proxy) a una Lambda. */
-function apiGatewayEvent(method: string, path: string): APIGatewayProxyEvent {
+function apiGatewayEvent(
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+): APIGatewayProxyEvent {
   return {
     resource: '/{proxy+}',
     path,
     httpMethod: method,
-    headers: { Host: 'localhost', Accept: '*/*' },
-    multiValueHeaders: { Host: ['localhost'], Accept: ['*/*'] },
+    headers: { Host: 'localhost', Accept: '*/*', ...headers },
+    multiValueHeaders: {
+      Host: ['localhost'],
+      Accept: ['*/*'],
+      ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, [v]])),
+    },
     queryStringParameters: null,
     multiValueQueryStringParameters: null,
     pathParameters: { proxy: path.slice(1) },
@@ -109,14 +118,20 @@ describe('lambda api (contra LocalStack)', () => {
 
   it('atiende una petición de API Gateway con la app Nest y devuelve el import', async () => {
     const id = await givenImportRecord();
+    const key = await givenApiClient();
 
     const response = await api(
-      apiGatewayEvent('GET', `/imports/${id}`),
+      apiGatewayEvent('GET', `/imports/${id}`, { 'x-api-key': key }),
       lambdaContext,
     );
 
     expect(response.statusCode).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ id, status: 'PROCESSING' });
+    // El import es del cliente tests, el mismo de la clave: por eso lo ve.
+    expect(JSON.parse(response.body)).toEqual({
+      id,
+      status: 'PROCESSING',
+      clientId: 'tests',
+    });
   });
 });
 

@@ -39,5 +39,6 @@ provider "aws" {
     s3         = local.localstack
     sns        = local.localstack
     sqs        = local.localstack
+    ssm        = local.localstack
   }
 }

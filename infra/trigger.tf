@@ -3,7 +3,9 @@
 resource "aws_lambda_event_source_mapping" "worker" {
   event_source_arn = aws_sqs_queue.imports.arn
   function_name    = aws_lambda_function.worker.arn
-  batch_size       = 5
+  # Un import por llamada: uno grande ocupa al worker minutos, y en un lote arrastraría a los
+  # demás (si se pasa del tiempo, falla la llamada entera).
+  batch_size = 1
 
   # Sin esto AWS ignora la lista de fallidos que devuelve el worker
   # y borra el lote entero aunque algún mensaje haya fallado.
@@ -20,4 +22,18 @@ resource "aws_lambda_event_source_mapping" "relay" {
   # LATEST: empieza por los cambios que lleguen desde ahora. TRIM_HORIZON leería también
   # los de las últimas 24 horas, y volvería a encolar imports viejos al crear el trigger.
   starting_position = "LATEST"
+
+  # Hasta 1 000 cambios por lote (por defecto, 100): así el relay se pone al día antes cuando
+  # llegan muchos de golpe, como las filas rechazadas de un archivo grande.
+  batch_size = 1000
+
+  # Solo los cambios de imports despiertan al relay. Las filas rechazadas viven en la misma
+  # tabla, y un archivo grande puede traer miles: sin este filtro, el relay tendría que pasar
+  # por todas antes de llegar a los cambios de estado de los demás imports, y su encolado y sus
+  # avisos llegarían tarde para todos. AWS descarta lo que no encaja sin invocar la Lambda.
+  filter_criteria {
+    filter {
+      pattern = jsonencode({ dynamodb = { NewImage = { entity = { S = ["Import"] } } } })
+    }
+  }
 }
