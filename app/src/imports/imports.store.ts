@@ -24,21 +24,25 @@ export type ImportRecord = {
   imported?: number;
   rejected?: number;
   error?: string;
+  /** El cliente de API que lo subió (auth/api-keys.ts). */
+  clientId?: string;
 };
 
 export type Page<T> = { items: T[]; nextCursor?: string };
 
 export type ImportsStore = {
-  /** Guarda un import nuevo. Si ese id ya existe, no lo toca y dice en qué estado está. */
+  /** Guarda un import nuevo de ese cliente. Si ese id ya existe, no lo toca y dice en qué estado está. */
   create(item: {
     id: string;
     status: string;
     createdAt: string;
+    clientId: string;
   }): Promise<{ created: true } | { created: false; status: string }>;
   /** El import sin sus claves internas, o undefined si no existe. */
   get(id: string): Promise<ImportRecord | undefined>;
-  /** Imports del más nuevo al más viejo, todos o solo los de un estado, por páginas. */
+  /** Los imports de un cliente, del más nuevo al más viejo, todos o los de un estado, por páginas. */
   list(options: {
+    clientId: string;
     status?: string;
     limit: number;
     cursor?: string;
@@ -48,10 +52,16 @@ export type ImportsStore = {
    * cortado). false si ya estaba DONE o FAILED; error si no existe.
    */
   claim(id: string): Promise<boolean>;
+  /**
+   * Su archivo llegó a S3 (subida directa): lo pasa de AWAITING_UPLOAD a PENDING. false si no
+   * estaba esperando (un aviso repetido, o el archivo de un POST /imports de siempre) o si no
+   * existe; nunca lo crea.
+   */
+  markUploaded(id: string): Promise<boolean>;
   /** Cambia campos de un import. Error si no existe: nunca lo crea. */
   update(id: string, fields: Partial<Omit<ImportRecord, 'id'>>): Promise<void>;
-  /** Guarda una fila rechazada en la carpeta del import. */
-  addRejectedRow(id: string, row: RejectedRow): Promise<void>;
+  /** Guarda las filas rechazadas en la carpeta del import (por lotes, en la nuestra). */
+  addRejectedRows(id: string, rows: RejectedRow[]): Promise<void>;
   /** Las filas rechazadas de un import, en orden de línea, por páginas. */
   listRejected(
     id: string,
@@ -84,6 +94,7 @@ const IMPORT_FIELDS = [
   'imported',
   'rejected',
   'error',
+  'clientId',
 ] as const;
 
 const toImportRecord = (item: Item) =>
@@ -108,9 +119,10 @@ const toPage = <T>(
 });
 
 export const importsStore: ImportsStore = {
-  async create({ id, status, createdAt }) {
+  async create({ id, status, createdAt, clientId }) {
+    // importItem le añade la etiqueta de las listas (clientCreatedAt).
     const existing = await imports.putNew(
-      importItem(id, { status, createdAt }),
+      importItem(id, { status, createdAt, clientId }),
     );
     return existing
       ? { created: false, status: existing.status as string }
@@ -122,12 +134,14 @@ export const importsStore: ImportsStore = {
     return item && toImportRecord(item);
   },
 
-  async list({ status, limit, cursor }) {
+  async list({ clientId, status, limit, cursor }) {
     const startKey =
-      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+      cursor === undefined
+        ? undefined
+        : decodeImportsCursor(cursor, clientId, status);
     if (cursor !== undefined && !startKey) throw new InvalidCursorError();
     const { items, lastKey } = await imports.queryPage({
-      ...importsQuery(status),
+      ...importsQuery(clientId, status),
       newestFirst: true,
       limit,
       startKey,
@@ -148,13 +162,22 @@ export const importsStore: ImportsStore = {
     return false; // ya terminó: un mensaje repetido
   },
 
+  async markUploaded(id) {
+    const result = await imports.update(
+      importKey(id),
+      { status: 'PENDING' },
+      { status: ['AWAITING_UPLOAD'] },
+    );
+    return result.updated;
+  },
+
   async update(id, fields) {
     const result = await imports.update(importKey(id), fields);
     if (!result.updated) throw new ImportNotFoundError(id);
   },
 
-  async addRejectedRow(id, row) {
-    await imports.put(rejectedRowItem(id, row));
+  async addRejectedRows(id, rows) {
+    await imports.putMany(rows.map((row) => rejectedRowItem(id, row)));
   },
 
   async listRejected(id, { limit, cursor }) {

@@ -16,6 +16,7 @@ import {
 import {
   ENTITY,
   INDEX,
+  clientCreatedAt,
   decodeImportsCursor,
   decodeRejectedCursor,
   encodeCursor,
@@ -34,7 +35,19 @@ const ImportEntity = new Entity(
       imported: { type: 'number' },
       rejected: { type: 'number' },
       error: { type: 'string' },
-      // La partición del índice by-date: todos los imports llevan entity = Import.
+      clientId: { type: 'string' },
+      // La etiqueta de orden de las listas (table.ts): se calcula sola al guardar, cuando hay
+      // cliente y fecha, y no se lee.
+      clientCreatedAt: {
+        type: 'string',
+        hidden: true,
+        watch: ['clientId', 'createdAt'],
+        set: (_, { clientId, createdAt }) =>
+          typeof clientId === 'string' && typeof createdAt === 'string'
+            ? clientCreatedAt(clientId, createdAt)
+            : undefined,
+      },
+      // La partición del índice by-client-date: todos los imports llevan entity = Import.
       entity: {
         type: 'string',
         default: ENTITY.import,
@@ -52,15 +65,25 @@ const ImportEntity = new Entity(
         },
         sk: { field: 'SK', composite: [], template: 'META', casing: 'none' },
       },
-      byStatus: {
-        index: INDEX.byStatus,
+      // La SK es la etiqueta ya calculada, un solo atributo: así cambiar el estado no obliga a
+      // pasar también el cliente y la fecha para rehacer la clave.
+      byClientStatus: {
+        index: INDEX.byClientStatus,
         pk: { field: 'status', composite: ['status'], casing: 'none' },
-        sk: { field: 'createdAt', composite: ['createdAt'], casing: 'none' },
+        sk: {
+          field: 'clientCreatedAt',
+          composite: ['clientCreatedAt'],
+          casing: 'none',
+        },
       },
-      byDate: {
-        index: INDEX.byDate,
+      byClientDate: {
+        index: INDEX.byClientDate,
         pk: { field: 'entity', composite: ['entity'], casing: 'none' },
-        sk: { field: 'createdAt', composite: ['createdAt'], casing: 'none' },
+        sk: {
+          field: 'clientCreatedAt',
+          composite: ['clientCreatedAt'],
+          casing: 'none',
+        },
       },
     },
   },
@@ -108,10 +131,15 @@ const RejectedRowEntity = new Entity(
 );
 
 export const electroStore: ImportsStore = {
-  async create({ id, status, createdAt }) {
+  async create({ id, status, createdAt, clientId }) {
     // create = put solo si no existe (attribute_not_exists en PK y SK). Con 'all_old', si ya
     // existía no lanza error: devuelve rejected y lo que había, ya convertido.
-    const result = await ImportEntity.create({ id, status, createdAt }).go({
+    const result = await ImportEntity.create({
+      id,
+      status,
+      createdAt,
+      clientId,
+    }).go({
       returnOnConditionCheckFailure: 'all_old',
     });
     if (!result.rejected) return { created: true };
@@ -123,21 +151,31 @@ export const electroStore: ImportsStore = {
     return data ?? undefined;
   },
 
-  async list({ status, limit, cursor }) {
+  async list({ clientId, status, limit, cursor }) {
     // El cursor de ElectroDB es el mismo que el nuestro (LastEvaluatedKey en base64), pero
     // no lo valida: se valida aquí y se le pasa solo la clave ya comprobada.
     const startKey =
-      cursor === undefined ? undefined : decodeImportsCursor(cursor, status);
+      cursor === undefined
+        ? undefined
+        : decodeImportsCursor(cursor, clientId, status);
     if (cursor !== undefined && !startKey) throw new InvalidCursorError();
     const options = {
       order: 'desc',
       limit,
       cursor: startKey && encodeCursor(startKey),
     } as const;
+    // Solo las etiquetas de ese cliente: "empieza por <clientId>#".
+    const mine = { clientCreatedAt: `${clientId}#` };
     const { data, cursor: next } =
       status === undefined
-        ? await ImportEntity.query.byDate({ entity: ENTITY.import }).go(options)
-        : await ImportEntity.query.byStatus({ status }).go(options);
+        ? await ImportEntity.query
+            .byClientDate({ entity: ENTITY.import })
+            .begins(mine)
+            .go(options)
+        : await ImportEntity.query
+            .byClientStatus({ status })
+            .begins(mine)
+            .go(options);
     return { items: data, nextCursor: next ?? undefined };
   },
 
@@ -156,6 +194,15 @@ export const electroStore: ImportsStore = {
     return false;
   },
 
+  async markUploaded(id) {
+    // patch = update solo si existe, más nuestra condición; rechazado si no se cumple.
+    const result = await ImportEntity.patch({ id })
+      .set({ status: 'PENDING' })
+      .where(({ status }, { eq }) => eq(status, 'AWAITING_UPLOAD'))
+      .go({ returnOnConditionCheckFailure: 'all_old' });
+    return !result.rejected;
+  },
+
   async update(id, fields) {
     // Con true, una condición que falla no lanza error: solo marca rejected.
     const result = await ImportEntity.patch({ id })
@@ -164,8 +211,17 @@ export const electroStore: ImportsStore = {
     if (result.rejected) throw new ImportNotFoundError(id);
   },
 
-  async addRejectedRow(id, row) {
-    await RejectedRowEntity.put({ importId: id, ...row }).go();
+  async addRejectedRows(id, rows) {
+    // Con una lista, ElectroDB hace BatchWrite él solo (en lotes de 25) y devuelve lo que
+    // DynamoDB no procesó.
+    const { unprocessed } = await RejectedRowEntity.put(
+      rows.map((row) => ({ importId: id, ...row })),
+    ).go();
+    if (unprocessed.length > 0) {
+      throw new Error(
+        `DynamoDB no guardó ${unprocessed.length} filas rechazadas`,
+      );
+    }
   },
 
   async listRejected(id, { limit, cursor }) {

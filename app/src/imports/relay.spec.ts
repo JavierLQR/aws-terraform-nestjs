@@ -74,12 +74,37 @@ describe('relay', () => {
     });
   });
 
+  it('encola el import que pasa de AWAITING_UPLOAD a PENDING: su archivo acaba de llegar a S3', async () => {
+    mockSend.mockResolvedValue({});
+
+    await relay(
+      streamEvent(
+        change('MODIFY', 'abc', status('PENDING'), status('AWAITING_UPLOAD')),
+      ),
+    );
+
+    expect(mockSend.mock.calls[0][0].input).toEqual({
+      QueueUrl: 'http://cola-de-prueba',
+      MessageBody: JSON.stringify({ importId: 'abc' }),
+    });
+  });
+
+  it('no encola un import que nace esperando su archivo', async () => {
+    await relay(
+      streamEvent(change('INSERT', 'abc', status('AWAITING_UPLOAD'))),
+    );
+
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
   it('publica ImportCompleted cuando un import pasa a DONE, con sus conteos', async () => {
     const done = {
       ...status('DONE'),
       total: { N: '3' },
       imported: { N: '1' },
       rejected: { N: '2' },
+      clientId: { S: 'acme' }, // el dueño: a su webhook irá el aviso
     };
 
     await relay(
@@ -89,6 +114,7 @@ describe('relay', () => {
     expect(mockPublish).toHaveBeenCalledWith({
       type: 'ImportCompleted',
       importId: 'abc',
+      clientId: 'acme',
       total: 3,
       imported: 1,
       rejected: 2,
@@ -96,7 +122,7 @@ describe('relay', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('publica ImportFailed cuando un import pasa a FAILED, con el motivo', async () => {
+  it('publica ImportFailed cuando un import pasa a FAILED, con el motivo (sin dueño, sin clientId)', async () => {
     const failed = { ...status('FAILED'), error: { S: 'no es un CSV' } };
 
     await relay(

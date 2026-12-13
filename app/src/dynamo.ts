@@ -5,6 +5,7 @@
 // - convertir lo que DynamoDB devuelve en crudo cuando falla una condición ({ S: 'DONE' }).
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import {
+  BatchWriteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -34,6 +35,35 @@ export type PageQuery = {
 /** Si no se actualizó, current es lo que había (undefined si el item no existe). */
 export type UpdateResult =
   { updated: true } | { updated: false; current?: Item };
+
+/** BatchWrite admite hasta 25 items por llamada. */
+const BATCH_SIZE = 25;
+// ponytail: tandas de 8 lotes a la vez; con más volumen, una cola de trabajo que no espere a
+// la tanda entera
+const BATCHES_AT_ONCE = 8;
+const BATCH_ATTEMPTS = 5;
+
+/**
+ * Escribe un lote. Lo que DynamoDB no procese a la primera (UnprocessedItems, por ejemplo si va
+ * justo de capacidad) se reintenta esperando cada vez el doble.
+ */
+async function writeBatch(TableName: string, items: Item[]): Promise<void> {
+  let pending = items.map((Item) => ({ PutRequest: { Item } }));
+  for (let attempt = 1; pending.length > 0; attempt++) {
+    if (attempt > BATCH_ATTEMPTS) {
+      throw new Error(
+        `DynamoDB no guardó ${pending.length} items tras ${BATCH_ATTEMPTS} intentos`,
+      );
+    }
+    if (attempt > 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50 * 2 ** attempt));
+    }
+    const { UnprocessedItems } = await db.send(
+      new BatchWriteCommand({ RequestItems: { [TableName]: pending } }),
+    );
+    pending = (UnprocessedItems?.[TableName] ?? []) as typeof pending;
+  }
+}
 
 /** Alias para los nombres (#n0) y los valores (:v0) de una expresión. */
 function aliases() {
@@ -67,6 +97,31 @@ export function dynamoTable(TableName: string, keyNames: readonly string[]) {
 
     async put(item: Item): Promise<void> {
       await db.send(new PutCommand({ TableName, Item: item }));
+    },
+
+    /**
+     * Guarda muchos: lotes de 25, varios a la vez. Si dos tienen la misma clave, gana el último,
+     * como si se guardaran uno a uno (y porque BatchWrite rechaza claves repetidas en un lote).
+     */
+    async putMany(items: Item[]): Promise<void> {
+      const byKey = new Map(
+        items.map((item) => [
+          JSON.stringify(keyNames.map((name) => item[name])),
+          item,
+        ]),
+      );
+      const unique = [...byKey.values()];
+      const batches: Item[][] = [];
+      for (let i = 0; i < unique.length; i += BATCH_SIZE) {
+        batches.push(unique.slice(i, i + BATCH_SIZE));
+      }
+      for (let i = 0; i < batches.length; i += BATCHES_AT_ONCE) {
+        await Promise.all(
+          batches
+            .slice(i, i + BATCHES_AT_ONCE)
+            .map((batch) => writeBatch(TableName, batch)),
+        );
+      }
     },
 
     /** Lo guarda solo si su clave no existe. undefined si lo guardó; si no, el item que ya había. */

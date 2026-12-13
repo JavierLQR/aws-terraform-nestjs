@@ -2,13 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { listImports, type ImportStatus, type ImportView } from "@/lib/api";
+import { listImports, type Api, type ImportStatus, type ImportView } from "@/lib/api";
 
-const FILTERS: ImportStatus[] = ["PENDING", "PROCESSING", "DONE", "FAILED"];
+const FILTERS: ImportStatus[] = ["AWAITING_UPLOAD", "PENDING", "PROCESSING", "DONE", "FAILED"];
 const PAGE_SIZE = 20;
 
 type Props = {
-  apiUrl: string;
+  api: Api;
   /** Al cambiar, la lista se vuelve a cargar desde el principio (por ejemplo, al terminar un import). */
   refreshKey: number;
   /** Mientras la página está ocupada, no se puede elegir otro import. */
@@ -17,7 +17,7 @@ type Props = {
 };
 
 /** Los últimos imports, del más nuevo al más viejo: todos o los de un estado (GET /imports). */
-export function ImportsList({ apiUrl, refreshKey, disabled, onSelect }: Props) {
+export function ImportsList({ api, refreshKey, disabled, onSelect }: Props) {
   const [status, setStatus] = useState<ImportStatus | "">("");
   const [items, setItems] = useState<ImportView[]>([]);
   const [nextCursor, setNextCursor] = useState<string>();
@@ -31,7 +31,7 @@ export function ImportsList({ apiUrl, refreshKey, disabled, onSelect }: Props) {
   // La primera página, cada vez que cambia el filtro o refreshKey.
   useEffect(() => {
     const mine = ++turn.current;
-    listImports(apiUrl, { status: status || undefined, limit: PAGE_SIZE }).then(
+    listImports(api, { status: status || undefined, limit: PAGE_SIZE }).then(
       (page) => {
         if (mine !== turn.current) return;
         setItems(page.items);
@@ -43,7 +43,7 @@ export function ImportsList({ apiUrl, refreshKey, disabled, onSelect }: Props) {
         if (mine === turn.current) setError(reason.message);
       },
     );
-  }, [apiUrl, status, refreshKey]);
+  }, [api, status, refreshKey]);
 
   /** Otro filtro: se empieza de cero y se olvida el cursor, que era de la lista anterior. */
   function changeFilter(value: ImportStatus | "") {
@@ -57,7 +57,7 @@ export function ImportsList({ apiUrl, refreshKey, disabled, onSelect }: Props) {
     const mine = turn.current;
     setLoadingMore(true);
     try {
-      const page = await listImports(apiUrl, {
+      const page = await listImports(api, {
         status: status || undefined,
         limit: PAGE_SIZE,
         cursor,

@@ -54,6 +54,13 @@ resource "aws_iam_role_policy" "api" {
         Action   = ["dynamodb:PutItem"]
         Resource = aws_dynamodb_table.idempotency_keys.arn
       },
+      {
+        # El webhook de cada empresa (PUT/GET/DELETE /webhook): solo los parámetros de esa ruta.
+        # Con la clave de KMS que SSM trae por defecto (aws/ssm), no hace falta permiso de KMS.
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter", "ssm:DeleteParameter"]
+        Resource = local.webhooks_parameters_arn
+      },
     ]
   })
 }
@@ -85,12 +92,12 @@ resource "aws_iam_role_policy" "worker" {
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:UpdateItem", "dynamodb:PutItem"]
+        Action   = ["dynamodb:UpdateItem", "dynamodb:BatchWriteItem"] # rechazadas, por lotes
         Resource = aws_dynamodb_table.imports.arn
       },
       {
         Effect   = "Allow"
-        Action   = ["dynamodb:PutItem"]
+        Action   = ["dynamodb:BatchWriteItem"] # los productos se guardan por lotes
         Resource = aws_dynamodb_table.products.arn
       },
       {
@@ -139,5 +146,126 @@ resource "aws_iam_role_policy" "relay" {
         Resource = aws_cloudwatch_event_bus.imports.arn
       },
     ]
+  })
+}
+
+# ── Rol del mensajero (webhooks) ───────────────────────────────
+resource "aws_iam_role" "webhook_sender" {
+  name               = "imports-webhook-sender-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "webhook_sender_logs" {
+  role       = aws_iam_role.webhook_sender.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el mensajero puede tocar: consumir la cola de avisos (y retrasar un aviso para
+# reintentarlo más tarde) y leer el webhook de cada empresa (su URL y sus secretos). Con la
+# clave de KMS que SSM trae por defecto (aws/ssm), basta ssm:GetParameter.
+resource "aws_iam_role_policy" "webhook_sender" {
+  name = "imports-webhook-sender-${local.environment}"
+  role = aws_iam_role.webhook_sender.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes", "sqs:ChangeMessageVisibility"]
+        Resource = aws_sqs_queue.webhooks.arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = local.webhooks_parameters_arn
+      },
+    ]
+  })
+}
+
+# ── Rol del cliente de prueba ──────────────────────────────────
+resource "aws_iam_role" "webhook_client" {
+  name               = "imports-webhook-client-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "webhook_client_logs" {
+  role       = aws_iam_role.webhook_client.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el cliente de prueba puede tocar: leer el secreto de la empresa del aviso (es un doble
+# de pruebas: un cliente real tiene su propia copia) y anotar en su buzón.
+resource "aws_iam_role_policy" "webhook_client" {
+  name = "imports-webhook-client-${local.environment}"
+  role = aws_iam_role.webhook_client.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = local.webhooks_parameters_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["sqs:SendMessage"]
+        Resource = aws_sqs_queue.webhook_client_inbox.arn
+      },
+    ]
+  })
+}
+
+# ── Rol de la Lambda de llegadas ───────────────────────────────
+resource "aws_iam_role" "arrivals" {
+  name               = "imports-arrivals-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "arrivals_logs" {
+  role       = aws_iam_role.arrivals.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que puede tocar: el estado de un import en la tabla imports (de la espera a PENDING).
+resource "aws_iam_role_policy" "arrivals" {
+  name = "imports-arrivals-${local.environment}"
+  role = aws_iam_role.arrivals.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:UpdateItem"]
+      Resource = aws_dynamodb_table.imports.arn
+    }]
+  })
+}
+
+# ── Rol del autorizador ────────────────────────────────────────
+resource "aws_iam_role" "authorizer" {
+  name               = "imports-authorizer-${local.environment}"
+  assume_role_policy = local.lambda_trust
+}
+
+resource "aws_iam_role_policy_attachment" "authorizer_logs" {
+  role       = aws_iam_role.authorizer.name
+  policy_arn = local.lambda_logs_policy
+}
+
+# Lo que el autorizador puede tocar: leer la huella de una clave en la tabla imports.
+resource "aws_iam_role_policy" "authorizer" {
+  name = "imports-authorizer-${local.environment}"
+  role = aws_iam_role.authorizer.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["dynamodb:GetItem"]
+      Resource = aws_dynamodb_table.imports.arn
+    }]
   })
 }

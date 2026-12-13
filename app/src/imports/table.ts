@@ -5,9 +5,23 @@
 // Los ceros importan: la SK se ordena como texto, y sin ellos la línea 12 iría antes que la 5.
 
 /** El atributo entity de cada item dice de qué tipo es. */
-export const ENTITY = { import: 'Import', rejectedRow: 'RejectedRow' } as const;
+export const ENTITY = {
+  import: 'Import',
+  rejectedRow: 'RejectedRow',
+  apiKey: 'ApiKey',
+} as const;
 
 export type RejectedRow = { line: number; raw: string; reason: string };
+
+/**
+ * La clave de API de un cliente, guardada por su huella (SHA-256): la clave entera no se guarda
+ * nunca, como una contraseña. Ver auth/api-keys.ts.
+ *   ApiKey  PK = APIKEY#<huella>  SK = META
+ */
+export const apiKeyKey = (hash: string) => ({
+  PK: `APIKEY#${hash}`,
+  SK: 'META',
+});
 
 export const importKey = (id: string) => ({ PK: `IMPORT#${id}`, SK: 'META' });
 
@@ -16,12 +30,27 @@ export const rejectedRowKey = (id: string, line: number) => ({
   SK: `REJECTED#${String(line).padStart(6, '0')}`,
 });
 
-/** Un import listo para guardar: sus claves, su tipo y sus datos. */
+/**
+ * La etiqueta de orden de un import en las listas: su cliente y su fecha. Con el cliente
+ * delante, los de cada cliente quedan juntos y en orden dentro de cada partición del índice.
+ * El # separa bien: un clientId solo lleva minúsculas, números y guiones.
+ */
+export const clientCreatedAt = (clientId: string, createdAt: string) =>
+  `${clientId}#${createdAt}`;
+
+/**
+ * Un import listo para guardar: sus claves, su tipo y sus datos. Si tiene cliente y fecha,
+ * también su etiqueta para las listas; sin ella no sale en ninguna (los índices son dispersos).
+ */
 export const importItem = (id: string, fields: Record<string, unknown>) => ({
   ...importKey(id),
   entity: ENTITY.import,
   id,
   ...fields,
+  ...(typeof fields.clientId === 'string' &&
+    typeof fields.createdAt === 'string' && {
+      clientCreatedAt: clientCreatedAt(fields.clientId, fields.createdAt),
+    }),
 });
 
 /** Una fila rechazada lista para guardar, dentro de la carpeta de su import. */
@@ -77,25 +106,39 @@ export function decodeRejectedCursor(
   return undefined;
 }
 
-/** Los índices para listar imports del más nuevo al más viejo (GET /imports). */
-export const INDEX = { byStatus: 'by-status', byDate: 'by-date' } as const;
+/** Los índices para listar los imports de un cliente, del más nuevo al más viejo (GET /imports). */
+export const INDEX = {
+  byClientStatus: 'by-client-status',
+  byClientDate: 'by-client-date',
+} as const;
 
-export const IMPORT_STATUSES = ['PENDING', 'PROCESSING', 'DONE', 'FAILED'];
+// AWAITING_UPLOAD: creado con POST /imports/uploads, esperando que su archivo llegue a S3.
+export const IMPORT_STATUSES = [
+  'AWAITING_UPLOAD',
+  'PENDING',
+  'PROCESSING',
+  'DONE',
+  'FAILED',
+];
 
 /**
- * La consulta de una lista de imports: con estado, el índice by-status; sin él, by-date, donde
- * están todos (entity = Import). Las lecturas de un índice son eventualmente consistentes: un
+ * La consulta de la lista de imports de un cliente: con estado, el índice by-client-status; sin
+ * él, by-client-date, donde están todos (entity = Import). En los dos, solo las etiquetas que
+ * empiezan por "<clientId>#". Las lecturas de un índice son eventualmente consistentes: un
  * import recién creado puede tardar un instante en salir.
  */
-export function importsQuery(status?: string) {
+export function importsQuery(clientId: string, status?: string) {
+  const sortBeginsWith: [string, string] = ['clientCreatedAt', `${clientId}#`];
   return status === undefined
     ? {
-        index: INDEX.byDate,
+        index: INDEX.byClientDate,
         partition: ['entity', ENTITY.import] as [string, string],
+        sortBeginsWith,
       }
     : {
-        index: INDEX.byStatus,
+        index: INDEX.byClientStatus,
         partition: ['status', status] as [string, string],
+        sortBeginsWith,
       };
 }
 
@@ -106,11 +149,13 @@ export const rejectedRowsQuery = (id: string) => ({
 });
 
 /**
- * Desde dónde seguir una lista de imports. undefined si el cursor no es de esa misma lista:
- * el de "Todos" no vale para un estado, ni el de un estado para otro.
+ * Desde dónde seguir la lista de imports de un cliente. undefined si el cursor no es de esa
+ * misma lista: el de otro cliente no vale, ni el de "Todos" para un estado, ni el de un estado
+ * para otro.
  */
 export function decodeImportsCursor(
   cursor: string,
+  clientId: string,
   status?: string,
 ): Record<string, string> | undefined {
   const key = parseCursor(cursor);
@@ -118,11 +163,16 @@ export function decodeImportsCursor(
     typeof key?.PK !== 'string' ||
     !key.PK.startsWith('IMPORT#') ||
     key.SK !== 'META' ||
-    typeof key.createdAt !== 'string'
+    typeof key.clientCreatedAt !== 'string' ||
+    !key.clientCreatedAt.startsWith(`${clientId}#`)
   ) {
     return undefined;
   }
-  const base = { PK: key.PK, SK: key.SK, createdAt: key.createdAt };
+  const base = {
+    PK: key.PK,
+    SK: key.SK,
+    clientCreatedAt: key.clientCreatedAt,
+  };
   if (status === undefined) {
     return key.entity === ENTITY.import
       ? { ...base, entity: ENTITY.import }
